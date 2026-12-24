@@ -1,2 +1,99 @@
-代码由ai编写，项目简单。
-更好的阅读器推荐venera!!
+# 鲸阅 (JingYue) — 本地漫画 / PDF / 电子书阅读器
+
+一个基于 Flutter 的本地阅读应用，支持 **图片漫画（ZIP/CBZ）**、**PDF**、**EPUB**、**TXT**。
+无需账号、无网络书源，书籍全部保存在本机；更新包托管在 GitHub Releases。
+
+## 功能
+
+### 阅读
+- **图片漫画**：竖向连续滚动（默认）/ 横向翻页（左翻 LTR / 右翻 RTL，适合日漫港漫）；
+  横向模式支持双指缩放、双击放大/还原，2 倍分辨率解码保证放大清晰。
+- **PDF**：pdfrx 原生矢量实时渲染，默认 1:1 物理像素清晰度（可调 0.8x–2.0x 超采样）；
+  长页自动分块渲染 + 低清预览 + 高清分块缓存；支持连续滚动 / 点击翻页、密码 PDF；
+  **双击页面进入全屏高清缩放查看**（2.5x 分块渲染，支持双指缩放、拖动平移、双击放大/还原）。
+- **EPUB**：文本 EPUB 按章渲染，支持字体、字号、行距、两端对齐、字距、背景色、自定义字体导入；
+  固定版式 EPUB 自动走图片漫画阅读器；支持章节预存。
+- **TXT**：自动识别 UTF-8 / GBK，支持按段落/按行拆分章节、字体排版设置。
+- 阅读进度、自动/手动书签、章节切换手势、阅读时长统计、自定义分组/书架排序、多套主题。
+
+### 导入与存储
+- 支持批量导入 `zip` / `cbz` / `epub` / `pdf` / `txt`（含包含 PDF 的 ZIP）。
+- ZIP 解压后按章节文件夹识别图片；渐进式/一次性两种元数据加载模式。
+- 所有数据保存在应用文档目录（JSON + 文件），不依赖数据库。
+
+### 应用内检查更新（GitHub Releases）
+- **公开仓库无需任何令牌**（未认证 API 限额 60 次/小时/IP，下载走 release asset CDN 不占额度）。
+- 启动后静默检查（12 小时缓存）+ 设置页「检查更新」手动强制检查。
+- 发现新版本弹出更新说明，支持「跳过此版本」。
+- 应用内直接下载对应 APK，显示进度，按 GitHub 提供的 SHA-256 校验安装包。
+- 校验通过后调起系统安装器（FileProvider + `REQUEST_INSTALL_PACKAGES`）；
+  首次需在系统设置中允许“安装未知应用”。
+
+## 下载安装
+
+前往 [Releases](https://github.com/fgjfd/comic_reader/releases/latest) 下载最新 APK：
+
+- 文件名格式：`jingyue-v<版本号>-arm64-v8a.apk`
+- 仅支持 **arm64-v8a** 设备（Android 7.0+，最低 SDK 24）。
+
+> 更新必须满足：相同签名、相同 applicationId、更高 versionCode。
+> 请勿卸载旧版再安装，否则本地书籍数据不会保留（应用内更新会覆盖安装并保留数据）。
+
+## 发版流程
+
+1. 修改 `pubspec.yaml` 版本号，例如 `1.2.1+11`（`+` 后为 versionCode，必须递增）。
+2. 构建正式签名包：
+   ```bash
+   flutter build apk --release
+   ```
+   产物：`build/app/outputs/flutter-apk/app-release.apk`。
+3. 打标签并推送：
+   ```bash
+   git tag v1.2.1
+   git push origin main --tags
+   ```
+4. 在 GitHub 创建 Release（标签 `v1.2.1`，不要勾选 prerelease），上传 APK 并重命名为
+   `jingyue-v1.2.1-arm64-v8a.apk`，填写更新说明（会显示在 App 更新弹窗中）。
+5. App 端读取 `/releases/latest`，用语义化版本比较 `tag_name` 与当前版本。
+
+## 本地构建与签名
+
+依赖：Flutter 3.41+、JDK 17、Android SDK。
+
+```bash
+flutter pub get
+flutter analyze
+flutter test
+flutter build apk --release
+```
+
+### 签名配置（不提交到仓库）
+
+在 `android/key.properties` 写入：
+
+```properties
+storePassword=你的密码
+keyPassword=你的密码
+keyAlias=jingyue
+storeFile=jingyue-release.jks
+```
+
+并把 `jingyue-release.jks` 放到 `android/app/`。
+未配置 `key.properties` 时构建会回退到 debug 签名（仅本地调试，不能用于发布更新）。
+**务必备份 keystore 文件与密码**，丢失后将无法覆盖安装升级已发布的版本。
+
+## 项目结构
+
+```
+lib/
+  main.dart                     应用入口、启动静默更新检查
+  core/
+    models/comic_model.dart     统一的 Comic/Chapter/ComicImage 模型
+    services/update_service.dart GitHub Releases 检查/下载/校验/安装
+    themes/                     主题与配色
+    utils/                      配置、导入器、书签、分组、统计等
+  presentation/
+    pages/                      首页、历史、我的、设置、各格式阅读器
+    widgets/                    通用组件（含更新弹窗）
+android/                        Android 工程（FileProvider、APK 安装原生通道、签名配置）
+```

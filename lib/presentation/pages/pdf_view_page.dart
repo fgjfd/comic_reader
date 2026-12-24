@@ -1,0 +1,1865 @@
+﻿import 'dart:async';
+import 'dart:ui' as ui;
+import 'package:flutter/material.dart';
+import 'package:pdfrx/pdfrx.dart';
+import '../../core/utils/pdf_password_cache.dart';
+import '../../core/utils/reader_scroll_physics.dart';
+import '../../core/models/comic_model.dart';
+import '../../core/utils/comic_manager.dart';
+import '../../core/utils/app_config.dart';
+import '../../core/utils/bookmark_manager.dart';
+import '../../core/themes/theme_controller.dart';
+
+/// PDF 婕敾闃呰椤?///
+/// 鐢?pdfrx 瀹炴椂娓叉煋 PDF 椤甸潰锛岀珫鍚戞棤缂濊鎺ユ粴鍔細
+/// - 姣忎釜绔犺妭 = 涓€涓?PDF 鏂囦欢锛坈hapter.path锛夛紝澶氱珷杩炵画婊氬姩
+/// - 椤甸潰鎸夊睆骞曞搴﹁嚜閫傚簲娓叉煋锛圥dfPageView 鍐呴儴澶勭悊 DPI锛?/// - 娌夋蹈妯″紡锛氱偣鍑诲垏鎹㈤《鏍?搴曟爮鏄鹃殣锛屾粴鍔ㄨ嚜鍔ㄩ殣钘?/// - 杩涘害璁板繂锛歝hapter 瀛樼珷鑺傚彿锛宨mage 瀛?0-100 婊氬姩鐧惧垎姣?/// - 涔︾锛氳褰曠珷鑺?+ 婊氬姩鐧惧垎姣旓紝鐐瑰嚮瀹氫綅
+class PdfViewPage extends StatefulWidget {
+  final Comic comic;
+  final int initialChapterIndex;
+
+  /// 鍒濆婊氬姩鐧惧垎姣旓紙0-100锛夛紝鐢ㄤ簬涔︾瀹氫綅
+  final int initialScrollPercent;
+
+  const PdfViewPage({
+    super.key,
+    required this.comic,
+    this.initialChapterIndex = 0,
+    this.initialScrollPercent = 0,
+  });
+
+  @override
+  State<PdfViewPage> createState() => _PdfViewPageState();
+}
+
+class _PdfViewPageState extends State<PdfViewPage> {
+  final ComicManager comicManager = ComicManager();
+  final ThemeController _themeController = ThemeController();
+  double _chapterSwipeDx = 0;
+  final BookmarkManager _bookmarkManager = BookmarkManager();
+
+  final ScrollController _scrollController = ScrollController();
+  Timer? _progressDebounce;
+  List<Bookmark> _bookmarks = [];
+
+  /// 椤舵爮/搴曟爮鏄鹃殣鐘舵€侊細鐢?ValueNotifier 闅旂锛?  /// 鐐瑰嚮鍒囨崲鏃朵笉閲嶅缓 PDF 灞傦紝閬垮厤闂姩
+  final ValueNotifier<bool> _showChrome = ValueNotifier(true);
+
+  /// 褰撳墠绔犺妭绱㈠紩锛堥《鏍忔爣棰樼敤锛?
+  final ValueNotifier<int> _currentChapterNotifier = ValueNotifier(0);
+  int _currentChapterIndex = 0;
+
+  List<Chapter> get _chapters => widget.comic.chapters;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentChapterIndex = widget.initialChapterIndex.clamp(
+      0,
+      _chapters.length - 1,
+    );
+    _currentChapterNotifier.value = _currentChapterIndex;
+    _scrollController.addListener(_onScroll);
+    _themeController.addListener(_onThemeChanged);
+    _loadBookmarks();
+
+    // 涔︾瀹氫綅锛氱瓑 PDF 鎵撳紑骞跺姞杞介〉闈㈠悗婊氬姩鍒版寚瀹氱櫨鍒嗘瘮
+    if (widget.initialScrollPercent > 0) {
+      _restoreInitialScroll();
+    }
+  }
+
+  /// 绛夊緟 PDF 鏂囨。灏辩华鍚庢粴鍔ㄥ埌鍒濆鐧惧垎姣斾綅缃?
+  Future<void> _restoreInitialScroll() async {
+    for (var i = 0; i < 20; i++) {
+      await Future.delayed(const Duration(milliseconds: 200));
+      if (!mounted) return;
+      final pos = _scrollController.position;
+      if (pos.hasContentDimensions) {
+        final maxExtent = pos.maxScrollExtent;
+        if (maxExtent > 0) {
+          final target = maxExtent * widget.initialScrollPercent / 100.0;
+          _scrollController.jumpTo(target.clamp(0.0, maxExtent));
+          return;
+        }
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _progressDebounce?.cancel();
+    _scrollController.removeListener(_onScroll);
+    _themeController.removeListener(_onThemeChanged);
+    _showChrome.dispose();
+    _currentChapterNotifier.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  /// 杩斿洖鍓嶇瓑寰呰繘搴?鑷姩涔︾淇濆瓨瀹屾垚锛岀‘淇濊鎯呴〉"鏈€杩戦槄璇?鍙婃椂鏇存柊
+  Future<void> _onExit() async {
+    await _saveProgress();
+  }
+
+  void _onThemeChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// 鍒囨崲椤舵爮鏄鹃殣锛氬彧鏇存柊 notifier锛屼笉 setState锛圥DF 灞備笉閲嶅缓锛?
+  void _toggleChrome() {
+    _showChrome.value = !_showChrome.value;
+  }
+
+  void _onScroll() {
+    _progressDebounce?.cancel();
+    _progressDebounce = Timer(const Duration(milliseconds: 800), _saveProgress);
+  }
+
+  /// 淇濆瓨杩涘害锛歝hapter 瀛樼珷鑺傚彿锛宨mage 瀛?0-100 婊氬姩鐧惧垎姣?
+  Future<void> _saveProgress() async {
+    if (!mounted) return;
+    // 鐐瑰嚮缈婚〉妯″紡涓嬫棤婊氬姩鎺у埗鍣紝浣跨敤鏈€杩戜竴娆￠〉鐮佺櫨鍒嗘瘮
+    if (!_scrollController.hasClients) {
+      if (_lastPagePercent != null) {
+        await _persistProgress(_lastPagePercent!);
+      }
+      return;
+    }
+    final pos = _scrollController.position;
+    if (!pos.hasContentDimensions) return;
+    final maxExtent = pos.maxScrollExtent;
+    final percent = maxExtent > 0
+        ? (pos.pixels / maxExtent * 100).round().clamp(0, 100)
+        : 0;
+    await _persistProgress(percent);
+  }
+
+  /// 点击翻页模式最近一次页码进度百分比（null = 尚未翻页）
+  int? _lastPagePercent;
+
+  /// 点击翻页页码变化时记录进度（延迟防抖保存）
+  void _onTapPageChanged(int pageIndex, int pageCount) {
+    if (pageCount <= 0) return;
+    _lastPagePercent = ((pageIndex + 1) / pageCount * 100).round().clamp(
+      0,
+      100,
+    );
+    _progressDebounce?.cancel();
+    _progressDebounce = Timer(const Duration(milliseconds: 800), _saveProgress);
+  }
+
+  Future<void> _persistProgress(int percent) async {
+    await comicManager.saveReadingProgress(
+      widget.comic.name,
+      _chapters[_currentChapterIndex].number,
+      percent,
+    );
+    // 鍚屾淇濆瓨鑷姩涔︾锛堟渶杩戦槄璇伙級锛屼緵璇︽儏椤?鏈€杩戦槄璇?鏄剧ず
+    await _bookmarkManager.saveBookmark(
+      widget.comic.name,
+      Bookmark(
+        chapterNumber: _chapters[_currentChapterIndex].number,
+        imagePosition: percent,
+        name: '最近阅读: 第 ${_chapters[_currentChapterIndex].number} 章 - $percent%',
+        createdAt: DateTime.now(),
+        isAuto: true,
+      ),
+    );
+  }
+
+  /// 鍒囨崲绔犺妭锛歔scrollToEnd] 涓?true 鏃舵柊绔犺妭婊氬姩鍒板簳閮紙鐢ㄤ簬"涓婃粦鍒囦笂涓€绔?锛?
+  void _goToChapter(int index, {bool scrollToEnd = false}) {
+    if (index < 0 ||
+        index >= _chapters.length ||
+        index == _currentChapterIndex) {
+      return;
+    }
+    _progressDebounce?.cancel();
+    setState(() {
+      _currentChapterIndex = index;
+    });
+    _currentChapterNotifier.value = index;
+    if (_scrollController.hasClients) {
+      _scrollController.jumpTo(0);
+    }
+    if (scrollToEnd) {
+      // 绛夋柊 PDF 鍔犺浇鍚庢粴鍔ㄥ埌搴曢儴
+      Future.delayed(const Duration(milliseconds: 300), () {
+        if (!mounted || !_scrollController.hasClients) return;
+        final pos = _scrollController.position;
+        if (pos.hasContentDimensions) {
+          _scrollController.jumpTo(pos.maxScrollExtent);
+        }
+      });
+    }
+  }
+
+  // ---------------- 涔︾ ----------------
+
+  Future<void> _loadBookmarks() async {
+    final bookmarks = await _bookmarkManager.loadBookmarks(widget.comic.name);
+    if (mounted) {
+      setState(() {
+        _bookmarks = bookmarks;
+      });
+    }
+  }
+
+  /// 褰撳墠婊氬姩鐧惧垎姣旓紙0-100锛?
+  int get _currentScrollPercent {
+    final pos = _scrollController.position;
+    if (!pos.hasContentDimensions) return 0;
+    final maxExtent = pos.maxScrollExtent;
+    return maxExtent > 0
+        ? (pos.pixels / maxExtent * 100).round().clamp(0, 100)
+        : 0;
+  }
+
+  /// 娣诲姞鎵嬪姩涔︾锛堣褰曞綋鍓嶇珷鑺?+ 婊氬姩鐧惧垎姣旓級
+  Future<void> _addBookmark() async {
+    final chapter = _chapters[_currentChapterIndex];
+    final bookmark = Bookmark(
+      chapterNumber: chapter.number,
+      imagePosition: _currentScrollPercent,
+      name: '第 ${chapter.number} 章 · $_currentScrollPercent%',
+      createdAt: DateTime.now(),
+      isAuto: false,
+    );
+    await _bookmarkManager.saveBookmark(widget.comic.name, bookmark);
+    await _loadBookmarks();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '书签已添加',
+            style: TextStyle(color: _themeController.colors.primaryText),
+          ),
+          backgroundColor: _themeController.colors.cardBackground,
+          duration: const Duration(seconds: 1),
+        ),
+      );
+    }
+  }
+
+  /// 涔︾鍒楄〃寮瑰眰
+  void _showBookmarks() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.only(
+          topLeft: Radius.circular(12.0),
+          topRight: Radius.circular(12.0),
+        ),
+      ),
+      builder: (context) {
+        final c = _themeController.colors;
+        final manual = _bookmarks.where((b) => !b.isAuto).toList();
+        return Container(
+          height: MediaQuery.of(context).size.height * 0.6,
+          decoration: BoxDecoration(
+            color: c.cardBackground,
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(12.0),
+              topRight: Radius.circular(12.0),
+            ),
+          ),
+          child: Column(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(16.0),
+                decoration: BoxDecoration(
+                  color: c.cardBackground,
+                  border: Border(
+                    bottom: BorderSide(color: c.divider, width: 1),
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      '涔︾ (${manual.length})',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: c.primaryText,
+                      ),
+                    ),
+                    IconButton(
+                      icon: Icon(Icons.close, color: c.secondaryText),
+                      onPressed: () => Navigator.pop(context),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: manual.isEmpty
+                    ? Center(
+                        child: Text(
+                          '鏆傛棤涔︾',
+                          style: TextStyle(
+                            color: c.secondaryText,
+                            fontSize: 14,
+                          ),
+                        ),
+                      )
+                    : ListView.builder(
+                        itemCount: manual.length,
+                        itemBuilder: (context, index) {
+                          final bookmark = manual[index];
+                          return ListTile(
+                            leading: Icon(Icons.bookmark, color: c.accent),
+                            title: Text(
+                              bookmark.name,
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: c.primaryText,
+                              ),
+                            ),
+                            subtitle: Text(
+                              _formatTime(bookmark.createdAt),
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: c.secondaryText,
+                              ),
+                            ),
+                            trailing: IconButton(
+                              icon: Icon(
+                                Icons.delete_outline,
+                                color: c.secondaryText,
+                              ),
+                              onPressed: () async {
+                                await _bookmarkManager.deleteBookmark(
+                                  widget.comic.name,
+                                  bookmark,
+                                );
+                                await _loadBookmarks();
+                              },
+                            ),
+                            onTap: () {
+                              Navigator.pop(context);
+                              _gotoBookmark(bookmark);
+                            },
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  /// 瀹氫綅鍒颁功绛句綅缃細鍒囧埌瀵瑰簲绔犺妭 + 婊氬姩鍒扮櫨鍒嗘瘮浣嶇疆
+  void _gotoBookmark(Bookmark bookmark) {
+    int chapterIndex = 0;
+    for (var i = 0; i < _chapters.length; i++) {
+      if (_chapters[i].number == bookmark.chapterNumber) {
+        chapterIndex = i;
+        break;
+      }
+    }
+    if (chapterIndex != _currentChapterIndex) {
+      setState(() {
+        _currentChapterIndex = chapterIndex;
+      });
+      _currentChapterNotifier.value = chapterIndex;
+      if (_scrollController.hasClients) {
+        _scrollController.jumpTo(0);
+      }
+    }
+    // 绛夋柊 PDF 鍔犺浇鍚庢粴鍔ㄥ埌涔︾浣嶇疆
+    Future.delayed(const Duration(milliseconds: 400), () {
+      if (!mounted || !_scrollController.hasClients) return;
+      final pos = _scrollController.position;
+      if (pos.hasContentDimensions && bookmark.imagePosition > 0) {
+        final target = pos.maxScrollExtent * bookmark.imagePosition / 100.0;
+        _scrollController.jumpTo(target.clamp(0.0, pos.maxScrollExtent));
+      }
+    });
+  }
+
+  String _formatTime(DateTime t) {
+    final local = t.toLocal();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${local.year}-${two(local.month)}-${two(local.day)} '
+        '${two(local.hour)}:${two(local.minute)}';
+  }
+
+  /// 绔犺妭鍒楄〃寮瑰眰锛堝钩閾哄睍绀哄悇 PDF 绔犺妭锛?
+  void _showChapterList() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.only(
+          topLeft: Radius.circular(12.0),
+          topRight: Radius.circular(12.0),
+        ),
+      ),
+      builder: (context) {
+        return Container(
+          height: MediaQuery.of(context).size.height * 0.7,
+          decoration: BoxDecoration(
+            color: _themeController.colors.cardBackground,
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(12.0),
+              topRight: Radius.circular(12.0),
+            ),
+          ),
+          child: Column(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(16.0),
+                decoration: BoxDecoration(
+                  color: _themeController.colors.cardBackground,
+                  border: Border(
+                    bottom: BorderSide(
+                      color: _themeController.colors.divider,
+                      width: 1,
+                    ),
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      '鐩綍 (${_chapters.length})',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: _themeController.colors.primaryText,
+                      ),
+                    ),
+                    IconButton(
+                      icon: Icon(
+                        Icons.close,
+                        color: _themeController.colors.secondaryText,
+                      ),
+                      onPressed: () => Navigator.pop(context),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: ListView.builder(
+                  itemCount: _chapters.length,
+                  itemBuilder: (context, index) {
+                    final chapter = _chapters[index];
+                    final isCurrent = index == _currentChapterIndex;
+                    return InkWell(
+                      onTap: () {
+                        Navigator.pop(context);
+                        _goToChapter(index);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
+                        color: isCurrent
+                            ? _themeController.colors.accent.withValues(
+                                alpha: 0.1,
+                              )
+                            : null,
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '第 ${chapter.number} 章 · ${chapter.title ?? ''}'
+                                    .replaceAll(RegExp(r'\s*路\s*$'), ''),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  color: isCurrent
+                                      ? _themeController.colors.accent
+                                      : _themeController.colors.primaryText,
+                                  fontWeight: isCurrent
+                                      ? FontWeight.bold
+                                      : FontWeight.normal,
+                                ),
+                              ),
+                            ),
+                            if (isCurrent)
+                              Icon(
+                                Icons.menu_book,
+                                size: 16,
+                                color: _themeController.colors.accent,
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = _themeController.colors;
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) async {
+        // 淇濆瓨杩涘害/鑷姩涔︾鍚庡啀杩斿洖锛岃鎯呴〉涔︾鍗虫椂鏇存柊
+        await _onExit();
+        if (mounted) {
+          Navigator.of(context).pop();
+        }
+      },
+      child: Scaffold(
+        // 娴姩灞傛柟妗堬紙涓庢极鐢婚槄璇诲櫒涓€鑷达級锛氶《鏍?搴曟爮鎮诞锛屼笉鎸ゅ帇姝ｆ枃
+        body: Stack(
+          children: [
+            // 搴曞眰锛歅DF 椤甸潰绔栧悜鏃犵紳婊氬姩
+            // 涓嶄緷璧?_showChrome锛屽垏鎹㈡樉闅愭椂瀹屽叏涓嶈閲嶅缓
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _toggleChrome,
+              // 滑动切换章节：左滑下一章、右滑上一章（偏好可关）。
+              // 点击翻页模式（PageView）会拦截横向手势，自动不冲突
+              onHorizontalDragUpdate: (details) {
+                _chapterSwipeDx += details.delta.dx;
+              },
+              onHorizontalDragEnd: (details) {
+                if (!AppConfig().swipeChapterSwitch) return;
+                // 一次滑动的累计距离（不是速度）：快速小滑动不会误触
+                final dist = _chapterSwipeDx;
+                _chapterSwipeDx = 0;
+                if (dist.abs() < AppConfig().swipeChapterVelocity) return;
+                if (dist < 0) {
+                  _goToChapter(_currentChapterIndex + 1);
+                } else {
+                  _goToChapter(_currentChapterIndex - 1);
+                }
+              },
+              child: NotificationListener<ScrollUpdateNotification>(
+                onNotification: (notification) {
+                  if (_showChrome.value) {
+                    _showChrome.value = false;
+                  }
+                  return false;
+                },
+                child: Container(
+                  color: c.scaffoldBackground,
+                  child: _PdfListView(
+                    chapter: _chapters[_currentChapterIndex],
+                    scrollController: _scrollController,
+                    // 下一章路径（滚动接近底部时预加载，切章不卡顿）
+                    nextPath: _currentChapterIndex < _chapters.length - 1
+                        ? _chapters[_currentChapterIndex + 1].path
+                        : null,
+                    // 点击翻页模式页码变化 -> 保存进度
+                    onPageChanged: _onTapPageChanged,
+                    // 点击翻页模式跨章节
+                    onNextChapter: () => _goToChapter(_currentChapterIndex + 1),
+                    onPrevChapter: () => _goToChapter(
+                      _currentChapterIndex - 1,
+                      scrollToEnd: true,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            // 顶栏：独立监听显隐状态，切换时只重建自身
+            ValueListenableBuilder<bool>(
+              valueListenable: _showChrome,
+              builder: (context, show, _) => _buildFloatingTopBar(show),
+            ),
+            // 底栏：上一章/下一章按钮
+            ValueListenableBuilder<bool>(
+              valueListenable: _showChrome,
+              builder: (context, show, _) => _buildFloatingBottomBar(show),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFloatingTopBar(bool show) {
+    final double topPadding = MediaQuery.of(context).padding.top;
+    final double toolbarHeight = kToolbarHeight / 2;
+    final double barHeight = toolbarHeight + topPadding;
+    final c = _themeController.colors;
+
+    return AnimatedPositioned(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeInOut,
+      top: show ? 0 : -barHeight,
+      left: 0,
+      right: 0,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 200),
+        opacity: show ? 1.0 : 0.0,
+        child: IgnorePointer(
+          ignoring: !show,
+          child: Material(
+            elevation: 4,
+            color: c.appBarBackground,
+            child: SizedBox(
+              height: barHeight,
+              child: Padding(
+                padding: EdgeInsets.only(top: topPadding),
+                child: Row(
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.arrow_back),
+                      tooltip: '返回',
+                      onPressed: () => Navigator.of(context).pop(),
+                      iconSize: 20,
+                      padding: EdgeInsets.zero,
+                      visualDensity: VisualDensity.compact,
+                      constraints: BoxConstraints.tightFor(
+                        width: toolbarHeight,
+                        height: toolbarHeight,
+                      ),
+                      color: c.appBarForeground,
+                    ),
+                    Expanded(
+                      // 鍙樉绀哄綋鍓嶇珷鑺傚彿锛堜笉鏄剧ず涔﹀悕/鏂囦欢鍚嶏級锛屾粦鍔ㄥ垏鎹㈢珷鑺傛椂瀹炴椂鏇存柊
+                      child: ValueListenableBuilder<int>(
+                        valueListenable: _currentChapterNotifier,
+                        builder: (context, idx, _) {
+                          final chapter =
+                              _chapters[idx.clamp(0, _chapters.length - 1)];
+                          return Text(
+                            '第 ${chapter.number} 章',
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w500,
+                              color: c.appBarForeground,
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.bookmark_add),
+                      tooltip: '娣诲姞涔︾',
+                      onPressed: _addBookmark,
+                      iconSize: 20,
+                      padding: EdgeInsets.zero,
+                      visualDensity: VisualDensity.compact,
+                      constraints: BoxConstraints.tightFor(
+                        width: toolbarHeight,
+                        height: toolbarHeight,
+                      ),
+                      color: c.appBarForeground,
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.bookmarks),
+                      tooltip: '涔︾鍒楄〃',
+                      onPressed: _showBookmarks,
+                      iconSize: 20,
+                      padding: EdgeInsets.zero,
+                      visualDensity: VisualDensity.compact,
+                      constraints: BoxConstraints.tightFor(
+                        width: toolbarHeight,
+                        height: toolbarHeight,
+                      ),
+                      color: c.appBarForeground,
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.list),
+                      tooltip: '鐩綍',
+                      onPressed: _showChapterList,
+                      iconSize: 20,
+                      padding: EdgeInsets.zero,
+                      visualDensity: VisualDensity.compact,
+                      constraints: BoxConstraints.tightFor(
+                        width: toolbarHeight,
+                        height: toolbarHeight,
+                      ),
+                      color: c.appBarForeground,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 搴曟爮锛氫笂涓€绔?涓嬩竴绔犳寜閽紙鐐瑰嚮鍒囨崲锛岄厤鍚堟枃妗ｇ紦瀛橀檷浣庡崱椤匡級
+  Widget _buildFloatingBottomBar(bool show) {
+    final c = _themeController.colors;
+    final isFirst = _currentChapterIndex == 0;
+    final isLast = _currentChapterIndex == _chapters.length - 1;
+    final double bottomPadding = MediaQuery.of(context).padding.bottom;
+
+    return AnimatedPositioned(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeInOut,
+      bottom: show ? 0 : -(56 + bottomPadding),
+      left: 0,
+      right: 0,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 200),
+        opacity: show ? 1.0 : 0.0,
+        child: IgnorePointer(
+          ignoring: !show,
+          child: Material(
+            elevation: 4,
+            color: c.cardBackground,
+            child: Container(
+              padding: EdgeInsets.only(bottom: bottomPadding),
+              decoration: BoxDecoration(
+                color: c.cardBackground,
+                border: Border(top: BorderSide(color: c.divider, width: 1)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextButton.icon(
+                      onPressed: isFirst
+                          ? null
+                          : () => _goToChapter(_currentChapterIndex - 1),
+                      icon: const Icon(Icons.chevron_left),
+                      label: const Text('上一章'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: c.accent,
+                        disabledForegroundColor: c.divider,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    '${_currentChapterIndex + 1} / ${_chapters.length}',
+                    style: TextStyle(fontSize: 13, color: c.secondaryText),
+                  ),
+                  Expanded(
+                    child: TextButton.icon(
+                      onPressed: isLast
+                          ? null
+                          : () => _goToChapter(_currentChapterIndex + 1),
+                      icon: const Icon(Icons.chevron_right),
+                      label: const Text('下一章'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: c.accent,
+                        disabledForegroundColor: c.divider,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// PDF 绔栧悜鏃犵紳鍒楄〃锛堢嫭绔?StatefulWidget锛?///
+/// 鍐呴儴鎸佹湁 PdfDocumentViewBuilder 鐘舵€侊細绔犺妭锛坧ath锛変笉鍙樻椂锛?/// 鐖剁骇 setState锛堝鍒囨崲娌夋蹈妯″紡锛変笉浼氶噸鏂板姞杞?PDF锛?/// 閬垮厤闂姩涓庤烦鍥炵涓€椤点€?
+class _PdfListView extends StatefulWidget {
+  final Chapter chapter;
+  final String? nextPath;
+  final ScrollController scrollController;
+
+  /// 鐐瑰嚮缈婚〉妯″紡椤电爜鍙樺寲鍥炶皟锛堥〉鐮?-> 绔犺妭鍐呰繘搴︾櫨鍒嗘瘮锛?
+  final void Function(int pageIndex, int pageCount)? onPageChanged;
+
+  /// 鐐瑰嚮缈婚〉妯″紡璺ㄧ珷鑺傚洖璋冿紙鏈〉鐐逛笅涓€椤?-> 涓嬩竴绔?/ 棣栭〉鐐逛笂涓€椤?-> 涓婁竴绔狅級
+  final VoidCallback? onNextChapter;
+  final VoidCallback? onPrevChapter;
+
+  const _PdfListView({
+    required this.chapter,
+    required this.scrollController,
+    this.nextPath,
+    this.onPageChanged,
+    this.onNextChapter,
+    this.onPrevChapter,
+  });
+
+  @override
+  State<_PdfListView> createState() => _PdfListViewState();
+}
+
+class _PdfListViewState extends State<_PdfListView> {
+  StreamSubscription<PdfDocumentEvent>? _eventSubscription;
+
+  /// 鐐瑰嚮缈婚〉妯″紡锛氬綋鍓嶉〉鐮佷笌椤甸潰鎬绘暟
+  int _tapPageIndex = 0;
+  final PageController _tapPageController = PageController();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.scrollController.addListener(_onScroll);
+    _nextPath = widget.nextPath;
+    _pageMode = AppConfig().pdfPageMode;
+  }
+
+  @override
+  void dispose() {
+    _eventSubscription?.cancel();
+    _tapPageController.dispose();
+    widget.scrollController.removeListener(_onScroll);
+    // 閲婃斁缂撳瓨鐨勬枃妗ｄ笌椤甸潰鍥惧儚
+    _disposePageRenderCache();
+    for (final doc in _docCache.values) {
+      doc.dispose();
+    }
+    _docCache.clear();
+    super.dispose();
+  }
+
+  void _disposePageRenderCache() {
+    for (final tiles in _pageRenderCache.values) {
+      for (final img in tiles) {
+        img?.dispose();
+      }
+    }
+    _pageRenderCache.clear();
+  }
+
+  void _onScroll() {
+    // 婊氬姩鎺ヨ繎搴曢儴鏃堕鍔犺浇涓嬩竴绔犳枃妗ｏ紝鍒囩珷鏃剁洿鎺ュ鐢紙闄嶄綆鍗￠】锛?    if (!widget.scrollController.hasClients) return;
+    final pos = widget.scrollController.position;
+    if (!pos.hasContentDimensions) return;
+    final pixels = pos.pixels;
+    final maxExtent = pos.maxScrollExtent;
+    if (maxExtent - pixels < 400 &&
+        _nextPath != null &&
+        _nextPath!.isNotEmpty) {
+      _preloadDoc(_nextPath!);
+    }
+  }
+
+  /// 鏂囨。缂撳瓨锛歱ath -> 鎵撳紑鐨?PdfDocument锛堜繚鐣欐渶杩?3 涓級
+  final Map<String, PdfDocument> _docCache = {};
+
+  /// 椤甸潰娓叉煋缂撳瓨锛歱ageNumber -> 鍒嗗潡鍥惧儚
+  /// 婊氬姩鍥炵湅鏃剁洿鎺ュ鐢紝閬垮厤閲嶆柊娓叉煋瀵艰嚧鍗￠】锛涘垏绔犳椂娓呯┖
+  final Map<int, List<ui.Image?>> _pageRenderCache = {};
+
+  /// 鎵撳紑涓殑璇锋眰锛歱ath -> future锛堝悓涓€ path 骞跺彂鍙墦寮€涓€娆★級
+  final Map<String, Future<PdfDocument>> _opening = {};
+
+  /// 已输入的 PDF 密码缓存：path -> 密码（切章/重开同文件免重复输入）
+  final Map<String, String> _passwordCache = {};
+  String? _currentPath;
+  String? _nextPath;
+
+  /// 缈婚〉妯″紡锛?=婊戝姩杩炵画婊氬姩 1=鐐瑰嚮缈婚〉
+  int _pageMode = 0;
+
+  /// 鎵撳紑/澶嶇敤鏂囨。锛涢鍔犺浇鐨勬枃妗ｇ珛鍗冲鐢紝閬垮厤鍒囩珷绛夊緟
+  Future<PdfDocument> _openDoc(String path) async {
+    final cached = _docCache[path];
+    if (cached != null) return cached;
+    final pending = _opening[path];
+    if (pending != null) return pending;
+
+    final future = _doOpenDoc(path);
+    _opening[path] = future;
+    try {
+      return await future;
+    } finally {
+      _opening.remove(path);
+    }
+  }
+
+  Future<PdfDocument> _doOpenDoc(String path) async {
+    // 加载持久化密码缓存（幂等）
+    await PdfPasswordCache.load();
+    // 加密 PDF：pdfrx 需要密码时调用 passwordProvider，引导用户输入
+    var attempts = 0;
+    final doc = await PdfDocument.openFile(
+      path,
+      useProgressiveLoading: true,
+      passwordProvider: () async {
+        // 会话缓存或持久化缓存命中 → 免输
+        final cached = _passwordCache[path] ?? await PdfPasswordCache.get(path);
+        if (cached != null && cached.isNotEmpty) {
+          _passwordCache[path] = cached;
+          return cached;
+        }
+        if (!mounted) return null;
+        attempts++;
+        final pwd = await _askPassword(context, path, attempts > 1);
+        if (pwd != null && pwd.isNotEmpty) {
+          _passwordCache[path] = pwd;
+          // 持久化，重进/重启免重复输入
+          await PdfPasswordCache.put(path, pwd);
+        }
+        return pwd; // null 表示用户取消
+      },
+    );
+    _docCache[path] = doc;
+    // 订阅页面加载事件：渐进加载新增页面时刷新列表
+    _eventSubscription?.cancel();
+    _eventSubscription = doc.events.listen((event) {
+      if (event.type == PdfDocumentEventType.pageStatusChanged && mounted) {
+        setState(() {});
+      }
+    });
+    // 后台渐进加载所有页面：加快加载间隔（默认 250ms -> 30ms），
+    // 大 PDF 页面更快全部就绪；事件驱动列表刷新
+    doc.loadPagesProgressively().catchError((e) {
+      debugPrint('渐进加载 PDF 失败: $e');
+    });
+    // 限制缓存数量（保留最近 3 个）
+    if (_docCache.length > 3) {
+      final oldest = _docCache.keys.firstWhere(
+        (k) => k != path && k != _currentPath,
+        orElse: () => _docCache.keys.first,
+      );
+      final docToClose = _docCache.remove(oldest);
+      docToClose?.dispose();
+    }
+    return doc;
+  }
+  /// 弹出密码输入框，返回用户输入的密码；取消返回 null
+  Future<String?> _askPassword(
+    BuildContext context,
+    String path,
+    bool isRetry,
+  ) {
+    final controller = TextEditingController();
+    final c = ThemeController().colors;
+    return showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('此 PDF 已加密'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                isRetry ? '密码错误，请重新输入' : '请输入密码以打开该 PDF',
+                style: TextStyle(fontSize: 13, color: c.secondaryText),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                obscureText: true,
+                autofocus: true,
+                style: TextStyle(color: c.primaryText),
+                decoration: InputDecoration(
+                  labelText: 'PDF 密码',
+                  hintText: '请输入密码',
+                  border: const OutlineInputBorder(),
+                ),
+                onSubmitted: (value) {
+                  if (value.isNotEmpty) Navigator.pop(context, value);
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () {
+                final value = controller.text;
+                if (value.isNotEmpty) Navigator.pop(context, value);
+              },
+              child: const Text('确定'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// 鍚庡彴棰勫姞杞芥枃妗ｏ紙涓嶇瓑寰咃紝涓嶉樆濉炲叾浠栨枃妗ｆ墦寮€锛?
+  void _preloadDoc(String path) {
+    if (_docCache.containsKey(path) || _opening.containsKey(path)) return;
+    // 静默失败：预加载失败不影响当前阅读
+    _openDoc(path).then(
+      (_) {},
+      onError: (e) {
+        debugPrint('预加载 PDF 失败: $e');
+      },
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _PdfListView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _nextPath = widget.nextPath;
+    final newMode = AppConfig().pdfPageMode;
+    if (newMode != _pageMode) {
+      _pageMode = newMode;
+      _tapPageIndex = 0;
+    }
+    if (oldWidget.chapter.path != widget.chapter.path) {
+      _currentPath = widget.chapter.path;
+      // 鍒囨崲绔犺妭锛氭竻鐞嗕笂涓€绔犵殑椤甸潰娓叉煋缂撳瓨锛堝浘鍍忕粦瀹氭棫鏂囨。锛?      _disposePageRenderCache();
+      // 鍒囨崲绔犺妭鍚庨噸缃偣鍑荤炕椤甸〉鐮?      _tapPageIndex = 0;
+      if (_tapPageController.hasClients) {
+        _tapPageController.jumpToPage(0);
+      }
+      // 鍒囨崲绔犺妭鍚庨鍔犺浇涓嬩竴绔犳枃妗ｏ紙缂撳瓨锛岄檷浣庡啀娆″垏绔犲崱椤匡級
+      if (widget.nextPath != null && widget.nextPath!.isNotEmpty) {
+        _preloadDoc(widget.nextPath!);
+      }
+      if (widget.scrollController.hasClients) {
+        widget.scrollController.jumpTo(0);
+      }
+    }
+  }
+
+  /// 打开全屏缩放查看页（双击进入）
+  void _openZoomView(PdfDocument document, int pageNumber) {
+    final cfg = AppConfig();
+    final c = ThemeController().colors;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => _PdfPageZoomView(
+          document: document,
+          pageNumber: pageNumber,
+          backgroundColor: c.scaffoldBackground,
+          oversample: cfg.pdfOversample,
+          maxTileHeight: cfg.pdfTileHeight.toDouble(),
+          previewWidth: cfg.pdfPreviewWidth,
+          renderConcurrency: cfg.pdfRenderConcurrency,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = ThemeController().colors;
+    _currentPath ??= widget.chapter.path;
+
+    return FutureBuilder<PdfDocument?>(
+      future: _openDoc(widget.chapter.path),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Center(
+            child: Text(
+              'PDF 加载失败\n${snapshot.error}',
+              style: TextStyle(color: c.secondaryText),
+              textAlign: TextAlign.center,
+            ),
+          );
+        }
+        final document = snapshot.data;
+        if (document == null) {
+          return Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                CircularProgressIndicator(color: c.accent),
+                const SizedBox(height: 16),
+                Text(
+                  '正在打开 PDF，请稍候...',
+                  style: TextStyle(color: c.secondaryText, fontSize: 14),
+                ),
+              ],
+            ),
+          );
+        }
+        final pageCount = document.pages.length;
+        if (pageCount == 0) {
+          return Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                CircularProgressIndicator(color: c.accent),
+                const SizedBox(height: 16),
+                Text(
+                  '姝ｅ湪瑙ｆ瀽椤甸潰...',
+                  style: TextStyle(color: c.secondaryText, fontSize: 14),
+                ),
+              ],
+            ),
+          );
+        }
+        if (_pageMode == 1) {
+          // ---------- 鐐瑰嚮缈婚〉妯″紡锛氭瘡灞忎竴椤碉紝鐐瑰嚮宸﹀彸鍗婂尯缈婚〉 ----------
+          return Stack(
+            children: [
+              PageView.builder(
+                controller: _tapPageController,
+                itemCount: pageCount,
+                onPageChanged: (index) {
+                  _tapPageIndex = index;
+                  // 椤电爜鍙樺寲鏃堕€氱煡鐖剁骇淇濆瓨杩涘害锛堢櫨鍒嗘瘮 = 椤电爜/鎬婚〉鏁帮級
+                  widget.onPageChanged?.call(index, pageCount);
+                },
+                itemBuilder: (context, index) {
+                  final cfg = AppConfig();
+                  return PdfTiledPageView(
+                    document: document,
+                    pageNumber: index + 1,
+                    backgroundColor: c.scaffoldBackground,
+                    scrollController: widget.scrollController,
+                    oversample: cfg.pdfOversample,
+                    maxTileHeight: cfg.pdfTileHeight.toDouble(),
+                    previewWidth: cfg.pdfPreviewWidth,
+                    renderConcurrency: cfg.pdfRenderConcurrency,
+                    sharedCache: _pageRenderCache,
+                  );
+                },
+              ),
+              // 鐐瑰嚮缈婚〉灞傦細宸﹀崐鍖轰笂涓€椤点€佸彸鍗婂尯涓嬩竴椤碉紙杈圭紭璺ㄧ珷鑺傦級
+              Positioned.fill(
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: () {
+                          if (_tapPageIndex > 0) {
+                            _tapPageController.previousPage(
+                              duration: const Duration(milliseconds: 200),
+                              curve: Curves.easeInOut,
+                            );
+                          } else {
+                            // 绗竴绔犵涓€椤碉細鍒囦笂涓€绔犲苟婊氬埌搴?                            widget.onPrevChapter?.call();
+                          }
+                        },
+                        onDoubleTap: () =>
+                            _openZoomView(document, _tapPageIndex + 1),
+                      ),
+                    ),
+                    Expanded(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: () {
+                          if (_tapPageIndex < pageCount - 1) {
+                            _tapPageController.nextPage(
+                              duration: const Duration(milliseconds: 200),
+                              curve: Curves.easeInOut,
+                            );
+                          } else {
+                            // 鏈€鍚庝竴椤碉細鍒囦笅涓€绔?                            widget.onNextChapter?.call();
+                          }
+                        },
+                        onDoubleTap: () =>
+                            _openZoomView(document, _tapPageIndex + 1),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              // 椤电爜鎸囩ず
+              Positioned(
+                bottom: 12,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.iconBackground.withValues(alpha: 0.8),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      '${_tapPageIndex + 1} / $pageCount',
+                      style: TextStyle(fontSize: 12, color: c.secondaryText),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+
+        return ListView.builder(
+          controller: widget.scrollController,
+          physics: defaultReaderPhysics(),
+          padding: EdgeInsets.zero,
+          // 闀挎枃妗ｏ紙鍑犵櫨涓婂崈椤碉級婊氬姩鎬ц兘浼樺寲
+          cacheExtent: 1200,
+          itemCount: pageCount,
+          itemBuilder: (context, index) {
+            // 分块渲染：PDFium 原生渲染受 GPU 纹理上限限制，
+            // 超高页面（高度 >20000px）整页渲染会被降采样变模糊。
+            // 这里按视口按需渲染：低清预览立即显示，滚动时渲染可见区域
+            // 的高清分块；页面级共享缓存，滚动回看不重新渲染。
+            // 渲染参数（超采样/块高/预览宽）在偏好 → 阅读偏好 → PDF 渲染中调节。
+            final cfg = AppConfig();
+            return GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onDoubleTap: () => _openZoomView(document, index + 1),
+              child: PdfTiledPageView(
+                document: document,
+                pageNumber: index + 1, // 1-based
+                backgroundColor: c.scaffoldBackground,
+                scrollController: widget.scrollController,
+                oversample: cfg.pdfOversample,
+                maxTileHeight: cfg.pdfTileHeight.toDouble(),
+                previewWidth: cfg.pdfPreviewWidth,
+                renderConcurrency: cfg.pdfRenderConcurrency,
+                sharedCache: _pageRenderCache,
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+/// 分块渲染的 PDF 页面
+///
+/// 解决超高页面（高度 >20000px）整页渲染时被 GPU 纹理上限降采样而模糊的问题。
+/// 采用"视口按需渲染"策略（与 pdfrx 官方 PdfViewer 一致）：
+/// - 立即渲染一张低清整页预览（快速显示内容）
+/// - 监听滚动，只渲染当前视口覆盖区域的高清分块（宽 = 屏幕物理像素 × 超采样）
+/// - 分块渲染结果写入页面级共享缓存，滚动回看直接复用，不重新渲染
+class PdfTiledPageView extends StatefulWidget {
+  final PdfDocument document;
+  final int pageNumber; // 1-based
+  final Color backgroundColor;
+
+  /// 外层滚动控制器（用于监听滚动位置，按需渲染视口内的块）
+  final ScrollController scrollController;
+
+  /// 超采样倍率：渲染像素 / 屏幕物理像素，1.0 即 1:1 清晰。
+  /// 在偏好 → 阅读偏好 → PDF 渲染 中调节。
+  /// 想更清晰可调大（如 1.25），代价是渲染更慢、内存更多。
+  /// 想更流畅可调小（如 0.8），画面略模糊但滚动更顺。
+  final double oversample;
+
+  /// 单块渲染最大高度（像素），低于常见 GPU 纹理上限 4096。
+  /// 在偏好 → 阅读偏好 → PDF 渲染 中调节。
+  /// 块越小：单块内存越小、渲染越快出第一屏，但块数变多、拼接更频繁。
+  /// 块越大：块数少、拼接少，但单块内存大、首块渲染更慢。
+  /// 手机 GPU 纹理上限多为 4096 或 8192，不要超过 8192。
+  final double maxTileHeight;
+
+  /// 低清预览渲染宽度（像素），仅用于滚动时先快速显示内容。
+  /// 在偏好 → 阅读偏好 → PDF 渲染 中调节。
+  /// 越大预览越清晰，但首屏等待稍长。
+  final double previewWidth;
+
+  /// 分块渲染并发数（同时渲染几块）。
+  /// 在偏好 → 阅读偏好 → PDF 渲染 中调节。
+  /// 越大滚动越流畅，但 CPU/内存尖峰越高，低端机可能反向变卡。
+  final int renderConcurrency;
+
+  /// 页面渲染缓存（pageNumber -> 分块图像），由列表持有，页面销毁不清除
+  final Map<int, List<ui.Image?>>? sharedCache;
+
+  /// 渲染倍率：全屏缩放查看时提升分块分辨率（默认 1.0，保持原有清晰度）。
+  /// 会限制在 1.0..3.0，且最大渲染宽度限制为 8192px，避免内存暴涨。
+  final double renderScale;
+
+  const PdfTiledPageView({
+    super.key,
+    required this.document,
+    required this.pageNumber,
+    required this.backgroundColor,
+    required this.scrollController,
+    this.oversample = 1.0,
+    this.maxTileHeight = 4096,
+    this.previewWidth = 480,
+    this.renderConcurrency = 2,
+    this.sharedCache,
+    this.renderScale = 1.0,
+  });
+
+  @override
+  State<PdfTiledPageView> createState() => _PdfTiledPageViewState();
+}
+
+class _PdfTiledPageViewState extends State<PdfTiledPageView> {
+  /// 低清整页预览图（立即显示）
+  ui.Image? _preview;
+
+  /// 渲染完成的分块图像（按顺序），null 表示对应块尚未渲染完成
+  List<ui.Image?>? _tiles;
+
+  /// 页面原始尺寸（PDF 点）
+  Size? _pagePointSize;
+
+  /// 渲染全尺寸（像素）
+  Size? _renderSize;
+
+  /// 每块的渲染高度
+  double _tileHeight = 0;
+
+  /// 待渲染队列（去重）：滚动时按需入队，多个块可并发渲染
+  final Set<int> _pendingTiles = {};
+
+  /// 当前并发渲染数（上限 = widget.renderConcurrency）
+  int _activeRenders = 0;
+
+  /// 滚动方向预取：视口外前方多预渲染的块数（每块约一屏高）
+  static const int _prefetchAhead = 3;
+
+  /// 上次滚动位置（判断滚动方向用）
+  double _lastScrollPixels = 0;
+
+  /// 滚动停止定时器：停止滚动一段时间后渲染整页剩余块（空闲填充，滚动时不打扰）
+  Timer? _scrollStopTimer;
+
+  /// 滚动停止后等待多久开始全量渲染（ms）
+  static const int _scrollStopDelay = 500;
+
+  int _requestId = 0;
+  bool _disposed = false;
+
+  /// 记录屏幕方向，方向变化时重算渲染尺寸并重渲染（横竖屏宽度不同）
+  Orientation _lastOrientation = Orientation.portrait;
+
+  @override
+  void initState() {
+    super.initState();
+    // 立即设置页面点尺寸（来自 document，无需 MediaQuery），
+    // 保证首帧就有正确高度，避免 ListView 从 0 高度突变为全高导致滚动跳动
+    _pagePointSize = _getPagePointSize();
+    _lastOrientation = MediaQuery.orientationOf(context);
+    // 优先使用共享缓存（滚动回看不重新渲染）
+    final cached = widget.sharedCache?[widget.pageNumber];
+    if (cached != null && cached.isNotEmpty) {
+      _tiles = cached;
+      _renderSize = _calcRenderSize(_pagePointSize!);
+      _tileHeight = _renderSize!.height / _tiles!.length;
+    } else {
+      _scheduleInit();
+    }
+    widget.scrollController.addListener(_onScroll);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 横竖屏切换：屏幕宽度变化 → 渲染尺寸需重算（旧块按旧宽度渲染，直接复用会错位/模糊）
+    final orientation = MediaQuery.orientationOf(context);
+    if (orientation != _lastOrientation) {
+      _lastOrientation = orientation;
+      _onOrientationChanged();
+    }
+  }
+
+  /// 方向变化：清空旧块与缓存，按新屏幕宽度重新渲染
+  void _onOrientationChanged() {
+    _disposeLocalImages();
+    _pendingTiles.clear();
+    _renderSize = null;
+    // 共享缓存中的图像绑定旧方向渲染尺寸，一并清除
+    final cache = widget.sharedCache;
+    if (cache != null && cache.containsKey(widget.pageNumber)) {
+      final removed = cache.remove(widget.pageNumber);
+      if (removed != null) {
+        for (final img in removed) {
+          img?.dispose();
+        }
+      }
+    }
+    _scheduleInit();
+  }
+
+  Size _getPagePointSize() {
+    final page = widget.document.pages[widget.pageNumber - 1];
+    return Size(page.width.toDouble(), page.height.toDouble());
+  }
+
+  Size _calcRenderSize(Size pointSize) {
+    final query = MediaQuery.of(context);
+    // 渲染宽度 = 屏幕物理宽度 × 超采样 × 缩放倍率，保证 1:1 像素清晰
+    final renderScale = widget.renderScale.clamp(1.0, 3.0);
+    var targetWidth =
+        (query.size.width *
+                query.devicePixelRatio *
+                widget.oversample *
+                renderScale)
+            .ceilToDouble();
+    // 放大查看时限制最大渲染宽度，避免超大内存占用；默认 1.0 行为不变
+    if (renderScale > 1.0 && targetWidth > 8192) {
+      targetWidth = 8192;
+    }
+    final scale = targetWidth / pointSize.width;
+    return Size(targetWidth, (pointSize.height * scale).ceilToDouble());
+  }
+
+  @override
+  void didUpdateWidget(covariant PdfTiledPageView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final pageChanged =
+        oldWidget.document != widget.document ||
+        oldWidget.pageNumber != widget.pageNumber;
+    final scaleChanged = oldWidget.renderScale != widget.renderScale;
+    if (pageChanged || scaleChanged) {
+      _disposeLocalImages();
+      if (scaleChanged) {
+        // 渲染倍率变化：旧分块分辨率失效，清理缓存后按新倍率重新渲染
+        final cache = widget.sharedCache;
+        if (cache != null) {
+          final removed = cache.remove(widget.pageNumber);
+          if (removed != null) {
+            for (final img in removed) {
+              img?.dispose();
+            }
+          }
+        }
+        _pendingTiles.clear();
+      }
+      // 先设置点尺寸，避免切章瞬间高度为 0 导致滚动跳动
+      _pagePointSize = _getPagePointSize();
+      final cached = widget.sharedCache?[widget.pageNumber];
+      if (!scaleChanged && cached != null && cached.isNotEmpty) {
+        _tiles = cached;
+        _renderSize = _calcRenderSize(_pagePointSize!);
+        _tileHeight = _renderSize!.height / _tiles!.length;
+      } else {
+        _scheduleInit();
+      }
+    }
+    if (oldWidget.scrollController != widget.scrollController) {
+      oldWidget.scrollController.removeListener(_onScroll);
+      widget.scrollController.addListener(_onScroll);
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _requestId++;
+    _scrollStopTimer?.cancel();
+    widget.scrollController.removeListener(_onScroll);
+    _disposeLocalImages();
+    super.dispose();
+  }
+
+  void _disposeLocalImages() {
+    _preview?.dispose();
+    _preview = null;
+    final tiles = _tiles;
+    _tiles = null;
+    // 共享缓存中的图像由缓存持有，不在此释放
+    if (tiles != null && widget.sharedCache?[widget.pageNumber] != tiles) {
+      for (final img in tiles) {
+        img?.dispose();
+      }
+    }
+  }
+
+  void _scheduleInit() {
+    final requestId = ++_requestId;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_disposed || requestId != _requestId) return;
+      _initRender(requestId);
+    });
+  }
+
+  Future<void> _initRender(int requestId) async {
+    final page = widget.document.pages[widget.pageNumber - 1];
+    final pointSize = Size(page.width.toDouble(), page.height.toDouble());
+    _pagePointSize = pointSize;
+    final renderSize = _calcRenderSize(pointSize);
+    _renderSize = renderSize;
+
+    // 分块
+    final tileCount = (renderSize.height / widget.maxTileHeight).ceil().clamp(
+      1,
+      500,
+    );
+    _tileHeight = renderSize.height / tileCount;
+    _tiles = List<ui.Image?>.filled(tileCount, null);
+
+    // 立即渲染低清预览（快速显示内容）
+    final previewHeight =
+        (pointSize.height * widget.previewWidth / pointSize.width).ceil().clamp(
+          1,
+          (widget.maxTileHeight * 4).round(),
+        );
+    final preview = await page.render(
+      fullWidth: widget.previewWidth,
+      fullHeight: previewHeight.toDouble(),
+      backgroundColor: 0xFFFFFFFF,
+    );
+    if (_disposed || requestId != _requestId) {
+      preview?.dispose();
+      return;
+    }
+    if (preview != null) {
+      final img = await preview.createImage();
+      preview.dispose();
+      if (_disposed || requestId != _requestId) {
+        img.dispose();
+        return;
+      }
+      if (mounted) {
+        setState(() {
+          _preview = img;
+        });
+      }
+    }
+
+    // 渲染视口内的高清块
+    _onScroll();
+  }
+
+  /// 滚动回调：渲染当前视口覆盖区域的分块 + 按滚动方向预取前方块
+  void _onScroll() {
+    if (_disposed || _tiles == null || _renderSize == null) return;
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+
+    final top = box.localToGlobal(Offset.zero).dy; // 页面顶部在屏幕中的位置
+    final bottom = top + box.size.height;
+    final screenH = MediaQuery.of(context).size.height;
+
+    // 页面可见区域（相对页面顶部）
+    final visTop = top < 0 ? -top : 0.0;
+    final visBottom = bottom > screenH
+        ? box.size.height - (bottom - screenH)
+        : box.size.height;
+    if (visBottom <= visTop) return;
+
+    // 换算到渲染像素坐标
+    final scaleY = _renderSize!.height / box.size.height;
+    final startTile = (visTop * scaleY / _tileHeight).floor().clamp(
+      0,
+      _tiles!.length - 1,
+    );
+    final endTile = (visBottom * scaleY / _tileHeight).ceil().clamp(
+      0,
+      _tiles!.length - 1,
+    );
+
+    // 判断滚动方向：向下滚动预取下方块，向上滚动预取上方块
+    double pixels = 0;
+    if (widget.scrollController.hasClients) {
+      pixels = widget.scrollController.position.pixels;
+    }
+    final scrollingDown = pixels >= _lastScrollPixels;
+    _lastScrollPixels = pixels;
+
+    // 入队范围 = 可见块 + 滚动方向前方的预取块
+    final from = scrollingDown
+        ? startTile
+        : (startTile - _prefetchAhead).clamp(0, _tiles!.length - 1);
+    final to = scrollingDown
+        ? (endTile + _prefetchAhead).clamp(0, _tiles!.length - 1)
+        : endTile;
+
+    for (var i = from; i <= to; i++) {
+      _requestTile(i);
+    }
+
+    // 重置停止定时器：滚动停止 _scrollStopDelay 后渲染整页剩余块
+    _scrollStopTimer?.cancel();
+    _scrollStopTimer = Timer(
+      const Duration(milliseconds: _scrollStopDelay),
+      _renderRemainingTiles,
+    );
+  }
+
+  /// 滚动停止后：渲染整页尚未渲染的所有块（空闲填充，提升后续回看流畅度）
+  void _renderRemainingTiles() {
+    if (_disposed || _tiles == null) return;
+    for (var i = 0; i < _tiles!.length; i++) {
+      _requestTile(i);
+    }
+  }
+
+  void _requestTile(int index) {
+    if (_disposed || index < 0 || index >= _tiles!.length) return;
+    if (_tiles![index] != null) return; // 已渲染
+    _pendingTiles.add(index);
+    _drainQueue();
+  }
+
+  /// 并发渲染队列：最多同时渲染 widget.renderConcurrency 块
+  Future<void> _drainQueue() async {
+    if (_disposed || _activeRenders >= widget.renderConcurrency) return;
+    while (_pendingTiles.isNotEmpty) {
+      if (_disposed) return;
+      final index = _pendingTiles.first;
+      _pendingTiles.remove(index);
+      if (_tiles![index] != null) continue; // 可能已被其他路径渲染
+      _activeRenders++;
+      try {
+        await _renderTile(index);
+      } finally {
+        _activeRenders--;
+      }
+    }
+  }
+
+  Future<void> _renderTile(int index) async {
+    final requestId = _requestId;
+    final page = widget.document.pages[widget.pageNumber - 1];
+    final renderSize = _renderSize!;
+    final y = (index * _tileHeight).round();
+    final h =
+        (index == _tiles!.length - 1 ? renderSize.height - y : _tileHeight)
+            .round();
+    if (h <= 0) return;
+
+    final tile = await page.render(
+      x: 0,
+      y: y,
+      width: renderSize.width.round(),
+      height: h,
+      fullWidth: renderSize.width,
+      fullHeight: renderSize.height,
+      backgroundColor: 0xFFFFFFFF,
+    );
+    if (_disposed || requestId != _requestId) {
+      tile?.dispose();
+      return;
+    }
+    if (tile == null) return;
+    final image = await tile.createImage();
+    tile.dispose();
+    if (_disposed || requestId != _requestId) {
+      image.dispose();
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _tiles![index] = image;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pointSize = _pagePointSize;
+    if (pointSize == null) {
+      return const SizedBox.shrink();
+    }
+
+    // 页面按宽度贴合屏幕，高度按比例
+    return AspectRatio(
+      aspectRatio: pointSize.width / pointSize.height,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final renderSize = _renderSize;
+          if (renderSize == null) {
+            // 渲染参数未就绪（缓存命中时已设置，未命中时首帧短暂空白）
+            return Container(color: widget.backgroundColor);
+          }
+          // 分块列：已渲染的块显示高清图，未渲染的显示低清预览或背景
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              // 低清预览作为底层（滚动时新块未渲染前不空白）
+              if (_preview != null)
+                RawImage(
+                  image: _preview!,
+                  fit: BoxFit.fill,
+                  filterQuality: FilterQuality.low,
+                )
+              else
+                Container(color: widget.backgroundColor),
+              // 高清分块覆盖层：每块独立 RepaintBoundary，
+              // 单块渲染完成 setState 时只重绘该块，避免整页重绘抖动
+              Column(
+                children: [
+                  for (var i = 0; i < _tiles!.length; i++)
+                    Expanded(
+                      flex: _tileFlex(i, renderSize),
+                      child: RepaintBoundary(
+                        child: _tiles![i] != null
+                            ? RawImage(
+                                image: _tiles![i]!,
+                                fit: BoxFit.cover,
+                                filterQuality: FilterQuality.high,
+                                width: double.infinity,
+                                height: double.infinity,
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  int _tileFlex(int index, Size renderSize) {
+    final y = (index * _tileHeight).round();
+    if (index == _tiles!.length - 1) {
+      return (renderSize.height - y).round().clamp(1, 999999);
+    }
+    return _tileHeight.round().clamp(1, 999999);
+  }
+}
+
+/// 全屏缩放查看页：双指缩放 / 拖动平移 / 双击放大还原
+class _PdfPageZoomView extends StatefulWidget {
+  final PdfDocument document;
+  final int pageNumber; // 1-based
+  final Color backgroundColor;
+  final double oversample;
+  final double maxTileHeight;
+  final double previewWidth;
+  final int renderConcurrency;
+
+  const _PdfPageZoomView({
+    required this.document,
+    required this.pageNumber,
+    required this.backgroundColor,
+    required this.oversample,
+    required this.maxTileHeight,
+    required this.previewWidth,
+    required this.renderConcurrency,
+  });
+
+  @override
+  State<_PdfPageZoomView> createState() => _PdfPageZoomViewState();
+}
+
+class _PdfPageZoomViewState extends State<_PdfPageZoomView> {
+  /// 局部滚动控制器：缩放页无外层滚动，仅满足 PdfTiledPageView 接口
+  final ScrollController _scrollController = ScrollController();
+
+  /// 缩放变换控制器：双击放大/还原与双指缩放/拖动平移共用
+  final TransformationController _transformationController =
+      TransformationController();
+
+  /// 缩放页私有分块缓存（与主页面缓存隔离，退出时统一释放）
+  final Map<int, List<ui.Image?>> _zoomImageCache = {};
+
+  /// 双击放大倍率
+  static const double _doubleTapScale = 2.5;
+
+  Offset _doubleTapPosition = Offset.zero;
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    _transformationController.dispose();
+    for (final tiles in _zoomImageCache.values) {
+      for (final img in tiles) {
+        img?.dispose();
+      }
+    }
+    _zoomImageCache.clear();
+    super.dispose();
+  }
+
+  void _handleDoubleTap() {
+    final controller = _transformationController;
+    final currentScale = controller.value.getMaxScaleOnAxis();
+    if (currentScale > 1.01) {
+      // 还原到原始大小（同时清除平移）
+      controller.value = Matrix4.identity();
+      return;
+    }
+    // 以双击位置为中心放大：screen = scale * p + t，保持 p = focal 映射到 focal
+    final focal = _doubleTapPosition;
+    controller.value = Matrix4.identity()
+      ..translateByDouble(
+        focal.dx * (1 - _doubleTapScale),
+        focal.dy * (1 - _doubleTapScale),
+        0,
+        1,
+      )
+      ..scaleByDouble(_doubleTapScale, _doubleTapScale, 1, 1);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final page = widget.document.pages[widget.pageNumber - 1];
+    final pageWidth = page.width.toDouble();
+    final pageHeight = page.height.toDouble();
+    final screenWidth = MediaQuery.of(context).size.width;
+    final displayHeight = pageWidth > 0
+        ? screenWidth * pageHeight / pageWidth
+        : screenWidth;
+
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onDoubleTapDown: (details) {
+                _doubleTapPosition = details.localPosition;
+              },
+              onDoubleTap: _handleDoubleTap,
+              child: InteractiveViewer(
+                transformationController: _transformationController,
+                minScale: 1.0,
+                maxScale: 5.0,
+                boundaryMargin: const EdgeInsets.all(80),
+                panEnabled: true,
+                scaleEnabled: true,
+                constrained: false,
+                alignment: Alignment.topCenter,
+                child: SizedBox(
+                  width: screenWidth,
+                  height: displayHeight,
+                  child: PdfTiledPageView(
+                    document: widget.document,
+                    pageNumber: widget.pageNumber,
+                    backgroundColor: widget.backgroundColor,
+                    scrollController: _scrollController,
+                    oversample: widget.oversample,
+                    maxTileHeight: widget.maxTileHeight,
+                    previewWidth: widget.previewWidth,
+                    renderConcurrency: widget.renderConcurrency,
+                    renderScale: 2.5,
+                    sharedCache: _zoomImageCache,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          SafeArea(
+            child: Align(
+              alignment: Alignment.topRight,
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: Material(
+                  color: Colors.black54,
+                  shape: const CircleBorder(),
+                  child: IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          SafeArea(
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              child: IgnorePointer(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    '双击放大/还原 · 双指缩放 · 拖动平移',
+                    style: const TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

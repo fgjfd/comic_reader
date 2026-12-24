@@ -1,0 +1,860 @@
+﻿import 'dart:io';
+import 'dart:math';
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:photo_view/photo_view.dart';
+import 'package:photo_view/photo_view_gallery.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
+import '../../core/utils/reader_scroll_physics.dart';
+import '../../core/utils/comic_manager.dart';
+import '../../core/utils/app_config.dart';
+import '../../core/utils/image_dimension_reader.dart';
+import '../../core/utils/bookmark_manager.dart';
+import '../../core/themes/theme_controller.dart';
+import '../../core/models/comic_model.dart';
+
+class ComicViewPage extends StatefulWidget {
+  final String? comicName;
+  final int? chapterNumber;
+  final int? totalChapters;
+  final Comic? comic;
+  final int initialChapterIndex;
+  final int initialImagePosition;
+
+  const ComicViewPage({
+    super.key,
+    this.comicName,
+    this.chapterNumber,
+    this.totalChapters,
+    this.comic,
+    this.initialChapterIndex = 0,
+    this.initialImagePosition = 0,
+  });
+
+  @override
+  State<ComicViewPage> createState() => _ComicViewPageState();
+}
+
+class _ComicViewPageState extends State<ComicViewPage> {
+  final ItemScrollController _itemScrollController = ItemScrollController();
+  final ItemPositionsListener _itemPositionsListener =
+      ItemPositionsListener.create();
+  final ComicManager _comicManager = ComicManager();
+  final BookmarkManager _bookmarkManager = BookmarkManager();
+  final ThemeController _themeController = ThemeController();
+
+  bool _showAppBar = true;
+  int _currentChapterIndex = 0;
+  int _currentImagePosition = 0;
+  bool _isFirstBuild = true;
+  final Map<String, Size> _imageSizes = {};
+
+  final List<ComicImage> _allImages = [];
+  final List<int> _chapterStartIndices = [];
+  late final PageController _pageController;
+
+  @override
+  void initState() {
+    super.initState();
+    _initializeData();
+    _itemPositionsListener.itemPositions.addListener(_onPositionChanged);
+    _themeController.addListener(_onThemeChanged);
+  }
+
+  void _onThemeChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_isFirstBuild) {
+      _scrollToInitialPosition();
+      _isFirstBuild = false;
+    }
+  }
+
+  void _initializeData() {
+    _currentChapterIndex = widget.initialChapterIndex;
+    _currentImagePosition = widget.initialImagePosition;
+    _initImageList();
+    final int initialGlobal = (_getGlobalImageIndex(
+      widget.initialChapterIndex,
+      widget.initialImagePosition,
+    )).clamp(0, max(0, _allImages.length - 1));
+    _pageController = PageController(initialPage: initialGlobal);
+    _correctPlaceholderDimensions();
+  }
+
+  void _initImageList() {
+    if (widget.comic == null) return;
+
+    _allImages.clear();
+    _chapterStartIndices.clear();
+
+    for (int i = 0; i < widget.comic!.chapters.length; i++) {
+      _chapterStartIndices.add(_allImages.length);
+      _allImages.addAll(widget.comic!.chapters[i].images);
+    }
+  }
+
+  /// 尺寸为 1920x1080 的图片是渐进式导入时写入的占位值，
+  /// 这里只读文件头快速解析真实尺寸并纠正，避免列表项高度与图片实际比例不符。
+  /// 已存真实尺寸的图片不做任何 I/O。
+  void _correctPlaceholderDimensions() {
+    final targets = _allImages
+        .where((img) => img.originalWidth == 1920 && img.originalHeight == 1080)
+        .map((img) => img.path)
+        .toList();
+    if (targets.isEmpty) return;
+
+    () async {
+      const concurrency = 8; // 限制并发，避免同时打开过多文件
+      for (int i = 0; i < targets.length; i += concurrency) {
+        final batch = targets.sublist(i, min(i + concurrency, targets.length));
+        final sizes = await Future.wait(batch.map(ImageDimensionReader.read));
+        if (!mounted) return;
+        var changed = false;
+        for (var j = 0; j < batch.length; j++) {
+          final size = sizes[j];
+          if (size != null && _imageSizes[batch[j]] != size) {
+            _imageSizes[batch[j]] = size;
+            changed = true;
+          }
+        }
+        // 每批最多触发一次 setState，合并 rebuild
+        if (changed) setState(() {});
+      }
+    }();
+  }
+
+  void _scrollToInitialPosition() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final int rawIndex = _getGlobalImageIndex(
+        widget.initialChapterIndex,
+        widget.initialImagePosition,
+      );
+      final int globalIndex = _allImages.isEmpty
+          ? 0
+          : rawIndex.clamp(0, _allImages.length - 1);
+      _jumpToGlobalImage(globalIndex);
+    });
+  }
+
+  int _getGlobalImageIndex(int chapterIndex, int imagePosition) {
+    if (chapterIndex >= _chapterStartIndices.length) return 0;
+    return _chapterStartIndices[chapterIndex] + imagePosition;
+  }
+
+  int _getChapterIndexFromGlobal(int globalIndex) {
+    for (int i = _chapterStartIndices.length - 1; i >= 0; i--) {
+      if (globalIndex >= _chapterStartIndices[i]) {
+        return i;
+      }
+    }
+    return 0;
+  }
+
+  int _getImagePositionFromGlobal(int globalIndex, int chapterIndex) {
+    if (chapterIndex >= _chapterStartIndices.length) return 0;
+    return globalIndex - _chapterStartIndices[chapterIndex];
+  }
+
+  void _scrollToIndex(int index) {
+    if (index < 0 || index >= _allImages.length) return;
+    _itemScrollController.scrollTo(
+      index: index,
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeInOut,
+    );
+  }
+
+  /// 跳转到全局图片索引：竖向模式滚动列表，横向分页模式翻页
+  void _jumpToGlobalImage(int index) {
+    if (!mounted || index < 0 || index >= _allImages.length) return;
+    if (AppConfig().comicReadingMode == 0) {
+      _scrollToIndex(index);
+      return;
+    }
+    if (!_pageController.hasClients) return;
+    final int current =
+        _pageController.page?.round() ?? _pageController.initialPage;
+    if (current == index) {
+      _applyPagedIndex(index, scheduleBookmark: true);
+      return;
+    }
+    if ((current - index).abs() > 1) {
+      _pageController.jumpToPage(index);
+      _applyPagedIndex(index);
+    } else {
+      _pageController.animateToPage(
+        index,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeInOut,
+      );
+    }
+  }
+
+  /// 横向分页模式页码变化时同步章节/图片位置与阅读进度
+  void _applyPagedIndex(int index, {bool scheduleBookmark = false}) {
+    if (!mounted || index < 0 || index >= _allImages.length) return;
+    final int newChapterIndex = _getChapterIndexFromGlobal(index);
+    final int newImagePosition = _getImagePositionFromGlobal(
+      index,
+      newChapterIndex,
+    );
+    if (newChapterIndex != _currentChapterIndex ||
+        newImagePosition != _currentImagePosition) {
+      setState(() {
+        _currentChapterIndex = newChapterIndex;
+        _currentImagePosition = newImagePosition;
+      });
+      _scheduleAutoBookmark();
+    } else if (scheduleBookmark) {
+      _scheduleAutoBookmark();
+    }
+  }
+
+  void _onPagedPageChanged(int index) {
+    _applyPagedIndex(index);
+  }
+
+  void _onPositionChanged() {
+    final positions = _itemPositionsListener.itemPositions.value;
+    if (positions.isEmpty) return;
+    // 取视口中心点所在的 item（正在看的图）：比 first 更稳健，
+    // 避免首项部分滚出视口时 first 长时间不变导致进度不更新
+    ItemPosition? centerItem;
+    for (final p in positions) {
+      final center = (p.itemLeadingEdge + p.itemTrailingEdge) / 2;
+      if (center >= 0 && center <= 1) {
+        if (centerItem == null ||
+            center <
+                (centerItem.itemLeadingEdge + centerItem.itemTrailingEdge) /
+                    2) {
+          centerItem = p;
+        }
+      }
+    }
+    final position = centerItem ?? positions.first;
+    int currentIndex = position.index;
+
+    if (currentIndex >= 0 && currentIndex < _allImages.length) {
+      int newChapterIndex = _getChapterIndexFromGlobal(currentIndex);
+      int newImagePosition = _getImagePositionFromGlobal(
+        currentIndex,
+        newChapterIndex,
+      );
+
+      if (newChapterIndex != _currentChapterIndex ||
+          newImagePosition != _currentImagePosition) {
+        setState(() {
+          _currentChapterIndex = newChapterIndex;
+          _currentImagePosition = newImagePosition;
+        });
+        // 防抖保存：滑动停止 500ms 后写盘，避免每帧磁盘 IO 与并发乱序覆盖
+        _scheduleAutoBookmark();
+      }
+    }
+  }
+
+  int _getCurrentChapterNumber() {
+    if (widget.comic != null &&
+        _currentChapterIndex >= 0 &&
+        _currentChapterIndex < widget.comic!.chapters.length) {
+      return widget.comic!.chapters[_currentChapterIndex].number;
+    }
+    return widget.chapterNumber ?? 1;
+  }
+
+  int _getTotalChapters() {
+    return widget.comic?.chapters.length ?? widget.totalChapters ?? 1;
+  }
+
+  int _getTotalImagesInCurrentChapter() {
+    if (widget.comic != null &&
+        _currentChapterIndex >= 0 &&
+        _currentChapterIndex < widget.comic!.chapters.length) {
+      return widget.comic!.chapters[_currentChapterIndex].images.length;
+    }
+    return 0;
+  }
+
+  Future<void> _addManualBookmark() async {
+    if (!_canSaveBookmark()) return;
+
+    try {
+      int chapterNumber = widget.comic!.chapters[_currentChapterIndex].number;
+      String defaultName =
+          '第 $chapterNumber 章 - 图片 ${_currentImagePosition + 1}';
+
+      String? bookmarkName = await _showBookmarkNameDialog(defaultName);
+
+      if (bookmarkName != null && bookmarkName.isNotEmpty) {
+        await _saveManualBookmark(bookmarkName);
+        _showSuccessMessage('书签已添加');
+      }
+    } catch (e) {
+      _showErrorMessage('添加书签失败: $e');
+    }
+  }
+
+  bool _canSaveBookmark() {
+    return widget.comicName != null &&
+        widget.comic != null &&
+        _currentChapterIndex >= 0 &&
+        _currentChapterIndex < widget.comic!.chapters.length;
+  }
+
+  Future<String?> _showBookmarkNameDialog(String defaultName) {
+    TextEditingController controller = TextEditingController(text: defaultName);
+    return showDialog<String>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('添加书签'),
+          content: TextField(
+            controller: controller,
+            decoration: const InputDecoration(labelText: '书签名称'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, controller.text),
+              child: const Text('保存'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _saveManualBookmark(String name) async {
+    if (!_canSaveBookmark()) return;
+
+    int chapterNumber = widget.comic!.chapters[_currentChapterIndex].number;
+    final bookmark = Bookmark(
+      chapterNumber: chapterNumber,
+      imagePosition: _currentImagePosition,
+      name: name,
+      createdAt: DateTime.now(),
+      isAuto: false,
+    );
+    await _bookmarkManager.saveBookmark(widget.comicName!, bookmark);
+  }
+
+  /// 自动书签保存防抖 Timer（滑动停止 500ms 后保存）
+  double _chapterSwipeDx = 0;
+  Timer? _autoBookmarkDebounce;
+
+  /// 保存任务是否在途（串行化，防止并发读改写乱序覆盖旧位置）
+  bool _autoSaveInFlight = false;
+
+  /// 保存期间又有新位置变化 → 保存完成后补一次最新位置
+  bool _autoSavePending = false;
+
+  /// 滑动位置变化时调用：防抖后保存
+  void _scheduleAutoBookmark() {
+    _autoBookmarkDebounce?.cancel();
+    _autoBookmarkDebounce = Timer(
+      const Duration(milliseconds: 500),
+      _flushAutoBookmark,
+    );
+  }
+
+  /// 立即保存（返回页面时调用）。串行化保证最后一次写入的是最新位置
+  void _flushAutoBookmark() {
+    _autoBookmarkDebounce?.cancel();
+    if (_autoSaveInFlight) {
+      _autoSavePending = true;
+      return;
+    }
+    _autoSaveInFlight = true;
+    _doSaveAutoBookmark().whenComplete(() {
+      _autoSaveInFlight = false;
+      if (_autoSavePending) {
+        _autoSavePending = false;
+        _flushAutoBookmark();
+      }
+    });
+  }
+
+  Future<void> _doSaveAutoBookmark() async {
+    if (!_canSaveBookmark()) return;
+
+    try {
+      int chapterNumber = widget.comic!.chapters[_currentChapterIndex].number;
+      await _comicManager.saveReadingProgress(
+        widget.comicName!,
+        chapterNumber,
+        _currentImagePosition,
+      );
+      final autoBookmark = Bookmark(
+        chapterNumber: chapterNumber,
+        imagePosition: _currentImagePosition,
+        name: '最近阅读: 第 $chapterNumber 章 - 图片 ${_currentImagePosition + 1}',
+        createdAt: DateTime.now(),
+        isAuto: true,
+      );
+      await _bookmarkManager.saveBookmark(widget.comicName!, autoBookmark);
+    } catch (e) {
+      debugPrint('保存阅读进度失败: $e');
+    }
+  }
+
+  void _showSuccessMessage(String message) {
+    final c = _themeController.colors;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message, style: TextStyle(color: c.primaryText)),
+        backgroundColor: c.cardBackground,
+      ),
+    );
+  }
+
+  void _showErrorMessage(String message) {
+    final c = _themeController.colors;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message, style: TextStyle(color: c.primaryText)),
+        backgroundColor: c.cardBackground,
+      ),
+    );
+  }
+
+  String _buildTitle() {
+    int currentChapterNumber = _getCurrentChapterNumber();
+    int totalChapters = _getTotalChapters();
+    int currentImageInChapter = _currentImagePosition + 1;
+    int totalImagesInChapter = _getTotalImagesInCurrentChapter();
+
+    return '第 $currentChapterNumber 章/$totalChapters 章 - 图片 $currentImageInChapter/$totalImagesInChapter';
+  }
+
+  Widget _buildFloatingTopBar() {
+    final double topPadding = MediaQuery.of(context).padding.top;
+    final double toolbarHeight = kToolbarHeight / 2;
+    final double barHeight = toolbarHeight + topPadding;
+    final c = _themeController.colors;
+
+    return AnimatedPositioned(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeInOut,
+      top: _showAppBar ? 0 : -barHeight,
+      left: 0,
+      right: 0,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 200),
+        opacity: _showAppBar ? 1.0 : 0.0,
+        child: IgnorePointer(
+          ignoring: !_showAppBar,
+          child: Material(
+            elevation: 4,
+            color: c.appBarBackground.withValues(alpha: 0.95),
+            child: SizedBox(
+              height: barHeight,
+              child: Padding(
+                padding: EdgeInsets.only(top: topPadding),
+                child: Row(
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.arrow_back),
+                      tooltip: '返回',
+                      onPressed: () => Navigator.of(context).pop(),
+                      iconSize: 20,
+                      padding: EdgeInsets.zero,
+                      visualDensity: VisualDensity.compact,
+                      constraints: BoxConstraints.tightFor(
+                        width: toolbarHeight,
+                        height: toolbarHeight,
+                      ),
+                      color: c.appBarForeground,
+                    ),
+                    Expanded(
+                      child: Text(
+                        _buildTitle(),
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w500,
+                          color: c.appBarForeground,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.bookmark_add),
+                      onPressed: _addManualBookmark,
+                      tooltip: '添加书签',
+                      iconSize: 20,
+                      padding: EdgeInsets.zero,
+                      visualDensity: VisualDensity.compact,
+                      constraints: BoxConstraints.tightFor(
+                        width: toolbarHeight,
+                        height: toolbarHeight,
+                      ),
+                      color: c.appBarForeground,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 底栏：上一章/下一章按钮 + 章节指示（与顶栏同显隐）
+  Widget _buildFloatingBottomBar() {
+    final double bottomPadding = MediaQuery.of(context).padding.bottom;
+    final c = _themeController.colors;
+    final isFirst = _currentChapterIndex == 0;
+    final isLast = _currentChapterIndex >= widget.comic!.chapters.length - 1;
+
+    return AnimatedPositioned(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeInOut,
+      bottom: _showAppBar ? 0 : -(56 + bottomPadding),
+      left: 0,
+      right: 0,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 200),
+        opacity: _showAppBar ? 1.0 : 0.0,
+        child: IgnorePointer(
+          ignoring: !_showAppBar,
+          child: Material(
+            elevation: 4,
+            color: c.cardBackground,
+            child: Container(
+              padding: EdgeInsets.only(bottom: bottomPadding),
+              decoration: BoxDecoration(
+                color: c.cardBackground,
+                border: Border(top: BorderSide(color: c.divider, width: 1)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextButton.icon(
+                      onPressed: isFirst
+                          ? null
+                          : () {
+                              final prevStart = _getGlobalImageIndex(
+                                _currentChapterIndex - 1,
+                                0,
+                              );
+                              _jumpToGlobalImage(prevStart);
+                            },
+                      icon: const Icon(Icons.chevron_left),
+                      label: const Text('上一章'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: c.accent,
+                        disabledForegroundColor: c.divider,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    // 章节名优先用文件夹名（导入时写入 title），回退「第 N 章」
+                    (widget.comic!.chapters[_currentChapterIndex].title !=
+                                null &&
+                            widget
+                                .comic!
+                                .chapters[_currentChapterIndex]
+                                .title!
+                                .isNotEmpty)
+                        ? widget.comic!.chapters[_currentChapterIndex].title!
+                        : '第 ${_currentChapterIndex + 1} 章 / ${widget.comic!.chapters.length} 章',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 13, color: c.secondaryText),
+                  ),
+                  Expanded(
+                    child: TextButton.icon(
+                      onPressed: isLast
+                          ? null
+                          : () {
+                              final nextStart = _getGlobalImageIndex(
+                                _currentChapterIndex + 1,
+                                0,
+                              );
+                              _jumpToGlobalImage(nextStart);
+                            },
+                      icon: const Icon(Icons.chevron_right),
+                      label: const Text('下一章'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: c.accent,
+                        disabledForegroundColor: c.divider,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 横向翻页（可缩放）图库：支持左翻/右翻，双击或双指缩放
+  Widget _buildPagedGallery(BuildContext context, int readingMode) {
+    final c = _themeController.colors;
+    final int decodeWidth =
+        (MediaQuery.sizeOf(context).width *
+                MediaQuery.devicePixelRatioOf(context) *
+                2)
+            .round();
+    final gallery = PhotoViewGallery.builder(
+      itemCount: _allImages.length,
+      pageController: _pageController,
+      onPageChanged: _onPagedPageChanged,
+      scrollPhysics: const BouncingScrollPhysics(),
+      backgroundDecoration: BoxDecoration(color: c.comicReaderBackground),
+      loadingBuilder: (context, event) => Container(
+        color: c.comicReaderBackground,
+        child: Center(
+          child: SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(
+              strokeWidth: 3,
+              color: c.accent,
+              backgroundColor: c.divider,
+            ),
+          ),
+        ),
+      ),
+      builder: (context, index) {
+        final image = _allImages[index];
+        return PhotoViewGalleryPageOptions(
+          imageProvider: ResizeImage.resizeIfNeeded(
+            decodeWidth,
+            null,
+            FileImage(File(image.path)),
+          ),
+          minScale: PhotoViewComputedScale.contained,
+          maxScale: PhotoViewComputedScale.covered * 3,
+          initialScale: PhotoViewComputedScale.contained,
+          filterQuality: FilterQuality.medium,
+          onTapUp: (context, details, controllerValue) {
+            if (!mounted) return;
+            setState(() {
+              _showAppBar = !_showAppBar;
+            });
+          },
+          errorBuilder: (context, error, stackTrace) {
+            return Container(
+              color: c.comicReaderBackground,
+              child: Center(
+                child: Icon(
+                  Icons.broken_image_outlined,
+                  size: 40,
+                  color: c.divider,
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    // 仅图库区域按阅读方向包裹，顶栏/底栏保持正常排版
+    return Directionality(
+      textDirection: readingMode == 2 ? TextDirection.rtl : TextDirection.ltr,
+      child: gallery,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.comic == null || _allImages.isEmpty) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('漫画阅读')),
+        body: const Center(child: Text('没有图片')),
+      );
+    }
+
+    final int readingMode = AppConfig().comicReadingMode;
+    final bool isPaged = readingMode == 1 || readingMode == 2;
+
+    return PopScope(
+      canPop: true,
+      onPopInvokedWithResult: (didPop, result) {
+        // 返回时立即保存最新位置（串行化，不会与滑动中的保存乱序）
+        _flushAutoBookmark();
+      },
+      child: Scaffold(
+        // 不再使用 appBar，标题栏改为浮动层叠加在 body 之上，避免挤压内容导致图片跳动
+        body: Stack(
+          children: [
+            // 底层：漫画图片列表 / 横向翻页图库，始终占满整个屏幕高度
+            if (isPaged)
+              Positioned.fill(
+                child: _buildPagedGallery(context, readingMode),
+              )
+            else
+              NotificationListener<ScrollUpdateNotification>(
+                // 真正滚动时自动隐藏 AppBar（点击不触发 ScrollUpdate，不影响切换）
+                onNotification: (notification) {
+                  if (_showAppBar) {
+                    setState(() {
+                      _showAppBar = false;
+                    });
+                  }
+                  return false;
+                },
+                child: ScrollablePositionedList.builder(
+                  itemScrollController: _itemScrollController,
+                  itemPositionsListener: _itemPositionsListener,
+                  itemCount: _allImages.length,
+                  addSemanticIndexes: false,
+                  scrollDirection: Axis.vertical,
+                  // Clamping 语义 + 可调滚动速度/惯性（手势灵敏度配置），
+                  // Bouncing 在列表项尺寸变化时会放大跳动故不用
+                  physics: defaultReaderPhysics(),
+                  itemBuilder: (context, index) {
+                    final image = _allImages[index];
+                    final c = _themeController.colors;
+
+                    return ColoredBox(
+                      color: c.comicReaderBackground,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          LayoutBuilder(
+                            builder: (context, constraints) {
+                              final width = constraints.maxWidth;
+                              // 优先使用文件头纠正后的尺寸，否则用导入时存储的尺寸，
+                              // 保证图片加载前后列表项高度一致，消除滚动跳动
+                              final corrected = _imageSizes[image.path];
+                              final height = corrected != null
+                                  ? width * corrected.height / corrected.width
+                                  : image.getDisplayHeight(width);
+                              return SizedBox(
+                                width: width,
+                                height: height,
+                                child: Image(
+                                  // 按显示宽度解码位图，显著降低大图内存占用
+                                  image: ResizeImage.resizeIfNeeded(
+                                    (width *
+                                            MediaQuery.devicePixelRatioOf(
+                                              context,
+                                            ))
+                                        .round(),
+                                    null,
+                                    FileImage(File(image.path)),
+                                  ),
+                                  width: width,
+                                  height: height,
+                                  fit: BoxFit.contain,
+                                  filterQuality: FilterQuality.medium,
+                                  gaplessPlayback: true,
+                                  frameBuilder:
+                                      (
+                                        context,
+                                        child,
+                                        frame,
+                                        wasSynchronouslyLoaded,
+                                      ) {
+                                        if (frame != null) {
+                                          return child;
+                                        }
+                                        return Container(
+                                          color: c.comicReaderBackground,
+                                          child: Center(
+                                            child: SizedBox(
+                                              width: 24,
+                                              height: 24,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 3,
+                                                color: c.accent,
+                                                backgroundColor: c.divider,
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                  errorBuilder: (context, error, stackTrace) {
+                                    return Container(
+                                      color: c.comicReaderBackground,
+                                      child: Center(
+                                        child: Icon(
+                                          Icons.broken_image_outlined,
+                                          size: 40,
+                                          color: c.divider,
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            // 点击层（仅竖向模式）：点击空白区域切换顶栏/底栏显隐。
+            // 横向分页模式由 PhotoView onTapUp 处理，避免抢占缩放/拖动手势
+            if (!isPaged)
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: () {
+                    setState(() {
+                      _showAppBar = !_showAppBar;
+                    });
+                  },
+                  // 滑动切换章节：左滑下一章、右滑上一章（累计滑动距离达到阈值才切）
+                  onHorizontalDragUpdate: (details) {
+                    _chapterSwipeDx += details.delta.dx;
+                  },
+                  onHorizontalDragEnd: (details) {
+                    if (!AppConfig().swipeChapterSwitch) return;
+                    // 一次滑动的累计距离（不是速度）：快速小滑动不会误触
+                    final dist = _chapterSwipeDx;
+                    _chapterSwipeDx = 0;
+                    if (dist.abs() < AppConfig().swipeChapterVelocity) return;
+                    if (dist < 0) {
+                      final hasNext =
+                          _currentChapterIndex <
+                          widget.comic!.chapters.length - 1;
+                      if (hasNext) {
+                        _jumpToGlobalImage(
+                          _getGlobalImageIndex(_currentChapterIndex + 1, 0),
+                        );
+                      }
+                    } else {
+                      if (_currentChapterIndex > 0) {
+                        _jumpToGlobalImage(
+                          _getGlobalImageIndex(_currentChapterIndex - 1, 0),
+                        );
+                      }
+                    }
+                  },
+                ),
+              ),
+            // 顶层：浮动的标题栏，平移/淡出，不影响下方内容布局
+            _buildFloatingTopBar(),
+            // 底栏：上一章/下一章按钮
+            _buildFloatingBottomBar(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _autoBookmarkDebounce?.cancel();
+    _pageController.dispose();
+    _itemPositionsListener.itemPositions.removeListener(_onPositionChanged);
+    _themeController.removeListener(_onThemeChanged);
+    super.dispose();
+  }
+}
