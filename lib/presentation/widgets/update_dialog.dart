@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/constants/app_links.dart';
 import '../../core/services/update_service.dart';
 import '../../core/themes/theme_controller.dart';
 
-/// 弹出更新提醒对话框（仅提醒并通过外部链接下载，不在应用内下载）。
+/// 弹出更新提醒对话框（只提示有新版本，不展示更新说明、不应用内下载）。
 Future<void> showUpdateDialog(BuildContext context, UpdateCheckResult result) {
   return showDialog<void>(
     context: context,
@@ -14,7 +15,7 @@ Future<void> showUpdateDialog(BuildContext context, UpdateCheckResult result) {
   );
 }
 
-/// 发现新版本时的提醒对话框：提供夸克网盘（推荐）与 GitHub 两个链接。
+/// 发现新版本时的提醒对话框：夸克网盘（推荐，可一键复制链接）与 GitHub 链接。
 class UpdateDialog extends StatefulWidget {
   final UpdateCheckResult result;
 
@@ -29,6 +30,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
   final ThemeController _themeController = ThemeController();
 
   String? _linkError;
+  bool _copied = false;
 
   UpdateRelease get _release => widget.result.release!;
 
@@ -48,6 +50,16 @@ class _UpdateDialogState extends State<UpdateDialog> {
       if (!mounted) return;
       setState(() => _linkError = '无法打开$label，请稍后重试');
     }
+  }
+
+  Future<void> _copyQuarkLink() async {
+    await Clipboard.setData(const ClipboardData(text: kQuarkDownloadUrl));
+    if (!mounted) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _copied = true;
+      _linkError = null;
+    });
   }
 
   Future<void> _skipVersion() async {
@@ -88,34 +100,6 @@ class _UpdateDialogState extends State<UpdateDialog> {
                 '当前版本 v$current',
                 style: TextStyle(fontSize: 12, color: c.secondaryText),
               ),
-              if (release.notes.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Text(
-                  '更新内容',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: c.primaryText,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: c.scaffoldBackground,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    release.notes,
-                    style: TextStyle(
-                      fontSize: 13,
-                      height: 1.5,
-                      color: c.primaryText,
-                    ),
-                  ),
-                ),
-              ],
               const SizedBox(height: 14),
               Container(
                 width: double.infinity,
@@ -166,7 +150,51 @@ class _UpdateDialogState extends State<UpdateDialog> {
                     ),
                   ),
                 ),
-              if (hasQuarkLink) const SizedBox(height: 8),
+              if (hasQuarkLink) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+                  decoration: BoxDecoration(
+                    color: c.scaffoldBackground,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: c.divider, width: 1),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          kQuarkDownloadUrl,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: c.secondaryText,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      TextButton.icon(
+                        onPressed: _copyQuarkLink,
+                        style: TextButton.styleFrom(
+                          foregroundColor: c.accent,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 34),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        icon: Icon(
+                          _copied ? Icons.check : Icons.copy,
+                          size: 16,
+                        ),
+                        label: Text(
+                          _copied ? '已复制' : '复制链接',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(

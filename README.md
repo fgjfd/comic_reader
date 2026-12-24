@@ -33,7 +33,9 @@
 ### 检查更新（只提醒，不直接下载）
 - **公开仓库无需任何令牌**（未认证 API 限额 60 次/小时/IP）。
 - 启动后静默检查（12 小时缓存）+ 设置页「检查更新」手动强制检查。
-- 发现新版本弹出提醒：展示更新说明，提供 **夸克网盘下载（推荐，因 GitHub 网速较慢）** 与 **GitHub Release 页面** 两个选择，通过浏览器/网盘 App 打开。
+- 发现新版本只提示“有新版本可用”，**不展示更新说明**，提供两个选择：
+  **夸克网盘下载（推荐，因 GitHub 网速较慢，支持一键复制链接）** 与 **GitHub Release 页面**，
+  通过浏览器/网盘 App 打开。
 - 不在应用内下载 APK、不校验安装包、不申请“安装未知应用”权限；支持「跳过此版本」。
 - 夸克网盘链接集中在 `lib/core/constants/app_links.dart` 的 `kQuarkDownloadUrl`，每次发版记得同步更新为最新分享链接。
 
@@ -45,11 +47,11 @@
 - 仅支持 **arm64-v8a** 设备（Android 7.0+，最低 SDK 24）。
 
 > 更新必须满足：相同签名、相同 applicationId、更高 versionCode。
-> 请勿卸载旧版再安装，否则本地书籍数据不会保留（应用内更新会覆盖安装并保留数据）。
+> 请勿卸载旧版再安装，否则本地书籍数据不会保留（同签名覆盖安装会保留数据）。
 
 ## 发版流程
 
-1. 修改 `pubspec.yaml` 版本号，例如 `1.2.1+11`（`+` 后为 versionCode，必须递增）。
+1. 修改 `pubspec.yaml` 版本号，例如 `1.20.0+14`（`+` 后为 versionCode，必须递增）。
 2. 构建正式签名包：
    ```bash
    flutter build apk --release
@@ -57,11 +59,11 @@
    产物：`build/app/outputs/flutter-apk/app-release.apk`。
 3. 打标签并推送：
    ```bash
-   git tag v1.2.1
+   git tag v1.20.0
    git push origin main --tags
    ```
-4. 在 GitHub 创建 Release（标签 `v1.2.1`，不要勾选 prerelease），上传 APK 并重命名为
-   `jingyue-v1.2.1-arm64-v8a.apk`，填写更新说明（会显示在 App 更新弹窗中）。
+4. 在 GitHub 创建 Release（标签 `v1.20.0`，不要勾选 prerelease），上传 APK 并重命名为
+   `jingyue-v1.20.0-arm64-v8a.apk`；更新说明保持简洁（App 更新弹窗不展示说明，只在 GitHub 页面显示）。
 5. 把新 APK 上传到夸克网盘，并将最新分享链接更新到 `lib/core/constants/app_links.dart`
    的 `kQuarkDownloadUrl` 后重新发版。
 6. App 端读取 `/releases/latest`，用语义化版本比较 `tag_name` 与当前版本，只弹提醒。

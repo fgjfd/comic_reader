@@ -21,7 +21,6 @@ class UpdateRelease {
   final String tagName;
   final String version;
   final String title;
-  final String notes;
   final String htmlUrl;
   final String? publishedAt;
 
@@ -29,7 +28,6 @@ class UpdateRelease {
     required this.tagName,
     required this.version,
     required this.title,
-    required this.notes,
     required this.htmlUrl,
     this.publishedAt,
   });
@@ -38,7 +36,6 @@ class UpdateRelease {
     'tagName': tagName,
     'version': version,
     'title': title,
-    'notes': notes,
     'htmlUrl': htmlUrl,
     'publishedAt': publishedAt,
   };
@@ -47,7 +44,6 @@ class UpdateRelease {
     tagName: json['tagName'] as String? ?? '',
     version: json['version'] as String? ?? '',
     title: json['title'] as String? ?? '',
-    notes: json['notes'] as String? ?? '',
     htmlUrl: json['htmlUrl'] as String? ?? '',
     publishedAt: json['publishedAt'] as String?,
   );
@@ -222,7 +218,6 @@ class UpdateService {
       title: (data['name'] as String? ?? '').trim().isEmpty
           ? tag
           : (data['name'] as String).trim(),
-      notes: (data['body'] as String? ?? '').trim(),
       htmlUrl: htmlUrl.isEmpty
           ? 'https://github.com/$repoOwner/$repoName/releases'
           : htmlUrl,

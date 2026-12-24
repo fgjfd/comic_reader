@@ -13,13 +13,12 @@ void main() {
       expect(UpdateService.normalizeTag('release-1.0'), 'release-1.0');
     });
 
-    test('UpdateRelease JSON round-trip keeps release notes and links', () {
+    test('UpdateRelease JSON round-trip keeps version and links', () {
       const release = UpdateRelease(
-        tagName: 'v1.2.3',
-        version: '1.2.3',
-        title: '鲸阅 v1.2.3',
-        notes: '- 更新改为提醒模式\n- 提供夸克网盘与 GitHub 链接',
-        htmlUrl: 'https://github.com/fgjfd/comic_reader/releases/tag/v1.2.3',
+        tagName: 'v1.20.0',
+        version: '1.20.0',
+        title: '鲸阅 v1.20.0',
+        htmlUrl: 'https://github.com/fgjfd/comic_reader/releases/tag/v1.20.0',
         publishedAt: '2026-12-24T00:00:00Z',
       );
 
@@ -30,7 +29,6 @@ void main() {
       expect(decoded.tagName, release.tagName);
       expect(decoded.version, release.version);
       expect(decoded.title, release.title);
-      expect(decoded.notes, release.notes);
       expect(decoded.htmlUrl, release.htmlUrl);
       expect(decoded.publishedAt, release.publishedAt);
     });
