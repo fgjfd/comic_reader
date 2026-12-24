@@ -23,10 +23,24 @@
     G社漫画 `gmh`、好多漫 `haoduoman`（章节图由 JS 动态解码，Flutter 端如需支持
     需接入 WebView/JS 运行时或逆向出对应解密算法）
 
+## 移植状态（Flutter 端）
+
+已移植并通过真实接口冒烟测试：
+- `ManwaSource`：漫蛙1–4（同一 API + AES-256-CBC）
+- `BaoziSource`：包子漫画（HTTP HTML；部分漫画详情页章节由站点动态加载时可能为空）
+- `CaigleSource`：拷贝漫画（HTTP SSR HTML）
+- `WmhSource`：漫画1234（移动 HTTP + JS 跳转跟随）
+- `FavcomicSource`：喜漫漫画（会员锁定 + `data-k` 密钥解包 + AES-128-CBC 图片解密）
+- `TencentSource` + `tencent_js_eval.dart`：腾讯动漫（nonce JS 表达式求值 + DATA 字符移位解码）
+
+暂未移植（需要浏览器/JS 运行时或接口已失效）：
+- 菠萝包：详情页改版返回“页面找不到了”，章节图依赖浏览器网络拦截 `getPics`
+- 快看漫画：搜索为 JSON，但详情/章节图依赖执行 `window.__NUXT__` 表达式（或浏览器回退）
+- 小包子 / 哔哩哔哩漫画 / G社漫画 / 好多漫：页面 JS 解密或登录渲染
+
 ## 移植到本 App 的方式
 
-Flutter 端抽象接口见 `lib/core/sources/comic_source.dart`，首个移植源为
-`lib/core/sources/manwa_source.dart`（漫蛙1）：
+Flutter 端抽象接口见 `lib/core/sources/comic_source.dart`，已移植源均实现该接口：
 
 1. **搜索**：`GET https://www.manwacx.cc/api/search?keyword=...`
 2. **详情/章节**：`GET /api/comic/{id}` + `GET /api/comic/{id}/chapters`（按 `sortId` 升序）

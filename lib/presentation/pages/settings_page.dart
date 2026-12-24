@@ -30,7 +30,7 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _checkingUpdate = false;
   bool _clickHapticsEnabled = true;
 
-  String get _displayVersion => _appVersion.isEmpty ? '1.21.0' : _appVersion;
+  String get _displayVersion => _appVersion.isEmpty ? '1.22.0' : _appVersion;
 
   @override
   void initState() {

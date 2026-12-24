@@ -32,21 +32,29 @@ class ManwaSource implements ComicSource {
   static const Duration _apiTimeout = Duration(seconds: 18);
   static const Duration _imageTimeout = Duration(seconds: 25);
 
-  static final ManwaSource instance = ManwaSource._();
+  static final ManwaSource instance = ManwaSource._('manwa1', '漫蛙1');
 
-  ManwaSource._();
+  /// 原下载器中的漫蛙1–4 为同一站点/接口的 4 个副本，全部保留入口。
+  static final List<ManwaSource> allInstances = <ManwaSource>[
+    instance,
+    ManwaSource._('manwa2', '漫蛙2'),
+    ManwaSource._('manwa3', '漫蛙3'),
+    ManwaSource._('manwa4', '漫蛙4'),
+  ];
+
+  @override
+  final String id;
+
+  @override
+  final String name;
+
+  ManwaSource._(this.id, this.name);
 
   Map<String, String> get _apiHeaders => {
     'User-Agent': _kUserAgent,
     'Accept': 'application/json',
     'Referer': _kBaseUrl,
   };
-
-  @override
-  String get id => 'manwa1';
-
-  @override
-  String get name => '漫蛙1';
 
   @override
   String get baseUrl => _kBaseUrl;

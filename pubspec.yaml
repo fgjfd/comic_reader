@@ -2,7 +2,7 @@ name: comic
 description: "A new Flutter project."
 publish_to: 'none'
 
-version: 1.21.0+15
+version: 1.22.0+16
 
 environment:
   sdk: ^3.11.0
@@ -31,6 +31,8 @@ dependencies:
   image: ^4.14.0
   xml: ^6.6.1
   encrypt: ^5.0.3
+  html: ^0.15.8
+  crypto: ^3.0.8
 
 dev_dependencies:
   flutter_test:

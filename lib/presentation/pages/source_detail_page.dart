@@ -8,6 +8,7 @@ import '../../core/sources/source_downloader.dart';
 import '../../core/themes/app_colors.dart';
 import '../../core/themes/theme_controller.dart';
 import 'comic_detail_page.dart';
+import 'source_reader_page.dart';
 
 /// 在线源封面加载组件：通过 [ComicSource.fetchImageBytes] 获取（并解密）图片，
 /// 避免直接 `Image.network` 无法渲染 AES 加密封面。
@@ -172,6 +173,9 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
   String? _error;
   bool _downloading = false;
 
+  /// 已勾选的公开章节 id（仅未锁定章节可勾选）
+  final Set<String> _selectedChapterIds = {};
+
   @override
   void initState() {
     super.initState();
@@ -202,6 +206,7 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
       if (!mounted) return;
       setState(() {
         _detail = detail;
+        _selectedChapterIds.clear();
         _loading = false;
       });
     } catch (e) {
@@ -240,6 +245,13 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
         color: c.scaffoldBackground,
         child: _buildBody(c, detail),
       ),
+      bottomNavigationBar:
+          detail != null &&
+              !_loading &&
+              _error == null &&
+              _selectedChapterIds.isNotEmpty
+          ? _buildSelectionBar(c, detail)
+          : null,
     );
   }
 
@@ -414,12 +426,19 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
           ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+          child: Text(
+            '点击章节可在线阅读；勾选章节可批量下载。',
+            style: TextStyle(fontSize: 12.5, height: 1.4, color: c.secondaryText),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
           child: SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
-              onPressed: _downloading || unlocked == 0 || _detail == null
+              onPressed: _downloading || unlocked == 0
                   ? null
-                  : _startDownload,
+                  : () => _startDownload(detail),
               icon: _downloading
                   ? const SizedBox(
                       width: 18,
@@ -428,7 +447,7 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
                     )
                   : const Icon(Icons.download_rounded),
               label: Text(
-                _downloading ? '正在下载…' : '下载公开章节到书架并阅读',
+                _downloading ? '正在下载…' : '下载全本（$unlocked 章）',
                 style: const TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w600,
@@ -459,18 +478,64 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
-          child: Row(
+          padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(Icons.list_alt, size: 18, color: c.iconColor),
-              const SizedBox(width: 6),
-              Text(
-                '章节列表（${detail.chapters.length}）',
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  color: c.primaryText,
-                ),
+              Row(
+                children: [
+                  Icon(Icons.list_alt, size: 18, color: c.iconColor),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '章节列表（${detail.chapters.length}）',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: c.primaryText,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  Text(
+                    '已选 ${_selectedChapterIds.length}/$unlocked',
+                    style: TextStyle(fontSize: 12, color: c.secondaryText),
+                  ),
+                  TextButton(
+                    onPressed: _downloading || unlocked == 0
+                        ? null
+                        : () => _selectAllChapters(detail),
+                    style: TextButton.styleFrom(
+                      foregroundColor: c.accent,
+                      disabledForegroundColor: c.divider,
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 32),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: const Text('全选'),
+                  ),
+                  TextButton(
+                    onPressed: _downloading || _selectedChapterIds.isEmpty
+                        ? null
+                        : _clearSelection,
+                    style: TextButton.styleFrom(
+                      foregroundColor: c.accent,
+                      disabledForegroundColor: c.divider,
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 32),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: const Text('清空'),
+                  ),
+                ],
               ),
             ],
           ),
@@ -481,14 +546,120 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
 
   Widget _buildChapterRow(AppColorScheme c, SourceChapter ch) {
     final title = ch.title.trim().isEmpty ? '第 ${ch.index} 话' : ch.title.trim();
-    final textColor = ch.locked ? c.secondaryText : c.primaryText;
+    if (ch.locked) {
+      return _buildLockedChapterRow(c, ch, title);
+    }
+    final selected = _selectedChapterIds.contains(ch.id);
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      decoration: BoxDecoration(
+        color: c.cardBackground,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: selected
+              ? c.accent.withValues(alpha: 0.55)
+              : c.divider.withValues(alpha: 0.6),
+        ),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: _downloading ? null : () => _openReader(ch),
+          onLongPress: _downloading ? null : () => _toggleChapter(ch),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(4, 6, 10, 6),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 40,
+                  height: 40,
+                  child: Checkbox(
+                    value: selected,
+                    onChanged: _downloading
+                        ? null
+                        : (_) => _toggleChapter(ch),
+                    activeColor: c.accent,
+                    checkColor: c.scaffoldBackground,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.compact,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Container(
+                  width: 30,
+                  height: 30,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: c.iconBackground,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    '${ch.index}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: c.accent,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                          color: c.primaryText,
+                        ),
+                      ),
+                      if (ch.imageCount > 0)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            '${ch.imageCount} 张图片',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: c.secondaryText,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: c.secondaryText,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLockedChapterRow(
+    AppColorScheme c,
+    SourceChapter ch,
+    String title,
+  ) {
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: c.cardBackground,
+        color: c.cardBackground.withValues(alpha: 0.65),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: c.divider.withValues(alpha: 0.6)),
+        border: Border.all(color: c.divider.withValues(alpha: 0.5)),
       ),
       child: Row(
         children: [
@@ -505,7 +676,7 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
-                color: ch.locked ? c.secondaryText : c.accent,
+                color: c.secondaryText,
               ),
             ),
           ),
@@ -521,7 +692,7 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w500,
-                    color: textColor,
+                    color: c.secondaryText,
                   ),
                 ),
                 if (ch.imageCount > 0)
@@ -535,93 +706,149 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
               ],
             ),
           ),
-          if (ch.locked) ...[
-            const SizedBox(width: 8),
-            Icon(Icons.lock, size: 15, color: c.secondaryText),
-            const SizedBox(width: 4),
-            Text(
-              'VIP/付费',
-              style: TextStyle(fontSize: 12, color: c.secondaryText),
-            ),
-          ],
+          const SizedBox(width: 8),
+          Icon(Icons.lock, size: 15, color: c.secondaryText),
+          const SizedBox(width: 4),
+          Text(
+            'VIP/付费',
+            style: TextStyle(fontSize: 12, color: c.secondaryText),
+          ),
         ],
       ),
     );
   }
 
-  Future<void> _startDownload() async {
-    final detail = _detail;
-    if (detail == null || _downloading) return;
+  void _toggleChapter(SourceChapter ch) {
+    if (_downloading || ch.locked) return;
+    setState(() {
+      if (!_selectedChapterIds.remove(ch.id)) {
+        _selectedChapterIds.add(ch.id);
+      }
+    });
+  }
 
-    final unlocked = detail.chapters.where((ch) => !ch.locked).length;
-    if (unlocked == 0) {
+  void _selectAllChapters(SourceComicDetail detail) {
+    if (_downloading) return;
+    setState(() {
+      _selectedChapterIds
+        ..clear()
+        ..addAll(
+          detail.chapters.where((ch) => !ch.locked).map((ch) => ch.id),
+        );
+    });
+  }
+
+  void _clearSelection() {
+    if (_downloading || _selectedChapterIds.isEmpty) return;
+    setState(() {
+      _selectedChapterIds.clear();
+    });
+  }
+
+  void _openReader(SourceChapter chapter) {
+    if (_downloading || chapter.locked) return;
+    final detail = _detail;
+    if (detail == null) return;
+    final unlocked = detail.chapters.where((ch) => !ch.locked).toList();
+    final index = unlocked.indexWhere((ch) => ch.id == chapter.id);
+    if (index < 0) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SourceReaderPage(
+          source: widget.source,
+          detail: detail,
+          chapters: unlocked,
+          initialChapterIndex: index,
+        ),
+      ),
+    );
+  }
+
+  SourceComicDetail _detailWithSelectedChapters(SourceComicDetail detail) {
+    return SourceComicDetail(
+      id: detail.id,
+      title: detail.title,
+      author: detail.author,
+      coverUrl: detail.coverUrl,
+      description: detail.description,
+      tags: detail.tags,
+      chapters: detail.chapters
+          .where((ch) => ch.locked || _selectedChapterIds.contains(ch.id))
+          .toList(),
+    );
+  }
+
+  Widget _buildSelectionBar(AppColorScheme c, SourceComicDetail detail) {
+    final selectedCount = detail.chapters
+        .where((ch) => !ch.locked && _selectedChapterIds.contains(ch.id))
+        .length;
+    final hasSelection = selectedCount > 0;
+    return SafeArea(
+      top: false,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+        decoration: BoxDecoration(
+          color: c.cardBackground,
+          border: Border(top: BorderSide(color: c.divider, width: 1)),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                '已选 $selectedCount 章',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: c.primaryText,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: _downloading || !hasSelection
+                  ? null
+                  : _clearSelection,
+              child: const Text('清空'),
+            ),
+            const SizedBox(width: 4),
+            FilledButton.icon(
+              onPressed: _downloading || !hasSelection
+                  ? null
+                  : () => _startDownload(_detailWithSelectedChapters(detail)),
+              icon: _downloading
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.download_rounded, size: 18),
+              label: const Text('下载所选'),
+              style: FilledButton.styleFrom(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _startDownload(SourceComicDetail targetDetail) async {
+    if (_downloading) return;
+
+    final totalUnlocked = targetDetail.chapters
+        .where((ch) => !ch.locked)
+        .length;
+    if (totalUnlocked == 0) {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('没有可下载的公开章节')));
       return;
     }
-
-    // 章节很多时让用户选择范围，避免首次体验等待过久
-    var targetDetail = detail;
-    if (unlocked > 10) {
-      final unlockedChapters = detail.chapters
-          .where((ch) => !ch.locked)
-          .toList();
-      final firstTenImages = unlockedChapters
-          .take(10)
-          .fold<int>(0, (sum, ch) => sum + ch.imageCount);
-      final scope = await showDialog<int>(
-        context: context,
-        builder: (dialogContext) {
-          final c = _themeController.colors;
-          return AlertDialog(
-            backgroundColor: c.cardBackground,
-            surfaceTintColor: Colors.transparent,
-            title: Text('选择下载范围', style: TextStyle(color: c.primaryText)),
-            content: Text(
-              '共有 $unlocked 个公开章节（已跳过 ${detail.chapters.length - unlocked} 个 VIP/付费章节）。\n'
-              '全本下载可能需要较长时间；可先下载前 10 章（约 $firstTenImages 张图片）体验。',
-              style: TextStyle(fontSize: 13, height: 1.5, color: c.primaryText),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('取消'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(10),
-                child: const Text('仅前 10 章'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(dialogContext).pop(-1),
-                child: const Text('下载全部'),
-              ),
-            ],
-          );
-        },
-      );
-      if (!mounted || scope == null) return;
-      if (scope > 0) {
-        final selectedIds = unlockedChapters
-            .take(scope)
-            .map((ch) => ch.id)
-            .toSet();
-        targetDetail = SourceComicDetail(
-          id: detail.id,
-          title: detail.title,
-          author: detail.author,
-          coverUrl: detail.coverUrl,
-          description: detail.description,
-          tags: detail.tags,
-          chapters: detail.chapters
-              .where((ch) => ch.locked || selectedIds.contains(ch.id))
-              .toList(),
-        );
-      }
-    }
-    final totalUnlocked = targetDetail.chapters
-        .where((ch) => !ch.locked)
-        .length;
 
     FocusScope.of(context).unfocus();
     setState(() {
@@ -744,6 +971,7 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
       if (!mounted) return;
       setState(() {
         _downloading = false;
+        _selectedChapterIds.clear();
       });
       final errorPart = result.errors.isNotEmpty
           ? '，失败 ${result.errors.length} 项'

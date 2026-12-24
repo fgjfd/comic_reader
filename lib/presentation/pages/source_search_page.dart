@@ -2,14 +2,15 @@ import 'package:flutter/material.dart';
 
 import '../../core/sources/comic_source.dart';
 import '../../core/sources/manwa_source.dart';
+import '../../core/sources/source_registry.dart';
 import '../../core/themes/app_colors.dart';
 import '../../core/themes/theme_controller.dart';
 import '../widgets/pressable.dart';
 import 'source_detail_page.dart';
 
-/// 在线漫画源搜索页（当前接入漫蛙1）
+/// 在线漫画源搜索页（支持多源切换）
 class SourceSearchPage extends StatefulWidget {
-  /// 可选源实例（默认漫蛙1）
+  /// 可选源实例（默认为 [SourceRegistry.all] 中的第一个源）
   final ComicSource? source;
 
   const SourceSearchPage({super.key, this.source});
@@ -19,7 +20,11 @@ class SourceSearchPage extends StatefulWidget {
 }
 
 class _SourceSearchPageState extends State<SourceSearchPage> {
-  late final ComicSource _source = widget.source ?? ManwaSource.instance;
+  late ComicSource _source =
+      widget.source ??
+      (SourceRegistry.all.isNotEmpty
+          ? SourceRegistry.all.first
+          : ManwaSource.instance);
   final ThemeController _themeController = ThemeController();
   final TextEditingController _keywordController = TextEditingController();
   final FocusNode _focusNode = FocusNode();
@@ -87,6 +92,19 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
     }
   }
 
+  void _selectSource(ComicSource source) {
+    _focusNode.unfocus();
+    if (_loading || source.id == _source.id) return;
+    setState(() {
+      _source = source;
+      _searched = false;
+      _loading = false;
+      _error = null;
+      _results = const [];
+      _lastKeyword = '';
+    });
+  }
+
   void _openDetail(SourceComicSummary summary) {
     _focusNode.unfocus();
     Navigator.push(
@@ -107,7 +125,7 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
     return Scaffold(
       backgroundColor: c.scaffoldBackground,
       appBar: AppBar(
-        title: Text('在线漫画源 · 漫蛙1', style: TextStyle(color: c.appBarForeground)),
+        title: Text('在线漫画源', style: TextStyle(color: c.appBarForeground)),
         backgroundColor: c.appBarBackground,
         foregroundColor: c.appBarForeground,
         elevation: 0,
@@ -117,6 +135,7 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
         child: Column(
           children: [
             _buildSearchBar(c),
+            _buildSourceSelector(c),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
               child: Text(
@@ -129,6 +148,64 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
               ),
             ),
             Expanded(child: _buildContent(c)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSourceSelector(AppColorScheme c) {
+    final sources = SourceRegistry.all;
+    if (sources.isEmpty) return const SizedBox.shrink();
+    return SizedBox(
+      height: 42,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        itemCount: sources.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, index) => _buildSourceChip(c, sources[index]),
+      ),
+    );
+  }
+
+  Widget _buildSourceChip(AppColorScheme c, ComicSource source) {
+    final selected = source.id == _source.id;
+    return Pressable(
+      pressedScale: 0.96,
+      onTap: () => _selectSource(source),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOut,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected
+              ? c.accent.withValues(alpha: 0.14)
+              : c.cardBackground,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: selected
+                ? c.accent.withValues(alpha: 0.55)
+                : c.divider.withValues(alpha: 0.7),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              selected ? Icons.check_circle_rounded : Icons.public,
+              size: 15,
+              color: selected ? c.accent : c.secondaryText,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              source.name,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                color: selected ? c.accent : c.secondaryText,
+              ),
+            ),
           ],
         ),
       ),
@@ -151,7 +228,7 @@ class _SourceSearchPageState extends State<SourceSearchPage> {
           onSubmitted: _search,
           style: TextStyle(fontSize: 15, color: c.primaryText),
           decoration: InputDecoration(
-            hintText: '搜索漫画（公开章节）',
+            hintText: '搜索 ${_source.name}（公开章节）',
             hintStyle: TextStyle(fontSize: 14, color: c.secondaryText),
             border: InputBorder.none,
             contentPadding: const EdgeInsets.symmetric(
