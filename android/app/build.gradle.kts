@@ -86,8 +86,3 @@ android {
 flutter {
     source = "../.."
 }
-
-dependencies {
-    // FileProvider（应用内更新安装 APK 使用）
-    implementation("androidx.core:core:1.13.1")
-}

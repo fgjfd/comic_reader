@@ -13,21 +13,14 @@ void main() {
       expect(UpdateService.normalizeTag('release-1.0'), 'release-1.0');
     });
 
-    test('UpdateRelease JSON round-trip keeps release notes and asset', () {
+    test('UpdateRelease JSON round-trip keeps release notes and links', () {
       const release = UpdateRelease(
-        tagName: 'v1.2.0',
-        version: '1.2.0',
-        title: '鲸阅 v1.2.0',
-        notes: '- 新增应用内检查更新\n- 漫画支持横向翻页与缩放',
-        htmlUrl: 'https://github.com/fgjfd/comic_reader/releases/tag/v1.2.0',
+        tagName: 'v1.2.3',
+        version: '1.2.3',
+        title: '鲸阅 v1.2.3',
+        notes: '- 更新改为提醒模式\n- 提供夸克网盘与 GitHub 链接',
+        htmlUrl: 'https://github.com/fgjfd/comic_reader/releases/tag/v1.2.3',
         publishedAt: '2026-12-24T00:00:00Z',
-        apk: UpdateAsset(
-          name: 'jingyue-v1.2.0-arm64-v8a.apk',
-          downloadUrl:
-              'https://github.com/fgjfd/comic_reader/releases/download/v1.2.0/jingyue-v1.2.0-arm64-v8a.apk',
-          size: 30000000,
-          digest: 'sha256:abc',
-        ),
       );
 
       final decoded = UpdateRelease.fromJson(
@@ -40,10 +33,6 @@ void main() {
       expect(decoded.notes, release.notes);
       expect(decoded.htmlUrl, release.htmlUrl);
       expect(decoded.publishedAt, release.publishedAt);
-      expect(decoded.apk?.name, release.apk?.name);
-      expect(decoded.apk?.downloadUrl, release.apk?.downloadUrl);
-      expect(decoded.apk?.size, release.apk?.size);
-      expect(decoded.apk?.digest, release.apk?.digest);
     });
 
     test('UpdateCheckResult exposes current display version', () {

@@ -30,13 +30,12 @@
 - ZIP 解压后按章节文件夹识别图片；渐进式/一次性两种元数据加载模式。
 - 所有数据保存在应用文档目录（JSON + 文件），不依赖数据库。
 
-### 应用内检查更新（GitHub Releases）
-- **公开仓库无需任何令牌**（未认证 API 限额 60 次/小时/IP，下载走 release asset CDN 不占额度）。
+### 检查更新（只提醒，不直接下载）
+- **公开仓库无需任何令牌**（未认证 API 限额 60 次/小时/IP）。
 - 启动后静默检查（12 小时缓存）+ 设置页「检查更新」手动强制检查。
-- 发现新版本弹出更新说明，支持「跳过此版本」。
-- 应用内直接下载对应 APK，显示进度，按 GitHub 提供的 SHA-256 校验安装包。
-- 校验通过后调起系统安装器（FileProvider + `REQUEST_INSTALL_PACKAGES`）；
-  首次需在系统设置中允许“安装未知应用”。
+- 发现新版本弹出提醒：展示更新说明，提供 **夸克网盘下载（推荐，因 GitHub 网速较慢）** 与 **GitHub Release 页面** 两个选择，通过浏览器/网盘 App 打开。
+- 不在应用内下载 APK、不校验安装包、不申请“安装未知应用”权限；支持「跳过此版本」。
+- 夸克网盘链接集中在 `lib/core/constants/app_links.dart` 的 `kQuarkDownloadUrl`，每次发版记得同步更新为最新分享链接。
 
 ## 下载安装
 
@@ -63,7 +62,9 @@
    ```
 4. 在 GitHub 创建 Release（标签 `v1.2.1`，不要勾选 prerelease），上传 APK 并重命名为
    `jingyue-v1.2.1-arm64-v8a.apk`，填写更新说明（会显示在 App 更新弹窗中）。
-5. App 端读取 `/releases/latest`，用语义化版本比较 `tag_name` 与当前版本。
+5. 把新 APK 上传到夸克网盘，并将最新分享链接更新到 `lib/core/constants/app_links.dart`
+   的 `kQuarkDownloadUrl` 后重新发版。
+6. App 端读取 `/releases/latest`，用语义化版本比较 `tag_name` 与当前版本，只弹提醒。
 
 ## 本地构建与签名
 
@@ -104,5 +105,5 @@ lib/
   presentation/
     pages/                      首页、历史、我的、设置、各格式阅读器
     widgets/                    通用组件（含更新弹窗）
-android/                        Android 工程（FileProvider、APK 安装原生通道、签名配置）
+android/                        Android 工程（签名配置、INTERNET 权限）
 ```

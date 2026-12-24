@@ -2,14 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
-import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pub_semver/pub_semver.dart';
 
-/// 更新检查/下载/安装异常，message 为可直接展示给用户的中文文案。
+/// 更新检查异常，message 为可直接展示给用户的中文文案。
 class UpdateException implements Exception {
   final String message;
   const UpdateException(this.message);
@@ -18,36 +16,7 @@ class UpdateException implements Exception {
   String toString() => message;
 }
 
-/// 一个 GitHub Release 中的可安装 APK 资源。
-class UpdateAsset {
-  final String name;
-  final String downloadUrl;
-  final int? size;
-  final String? digest;
-
-  const UpdateAsset({
-    required this.name,
-    required this.downloadUrl,
-    this.size,
-    this.digest,
-  });
-
-  Map<String, dynamic> toJson() => {
-    'name': name,
-    'downloadUrl': downloadUrl,
-    'size': size,
-    'digest': digest,
-  };
-
-  factory UpdateAsset.fromJson(Map<String, dynamic> json) => UpdateAsset(
-    name: json['name'] as String? ?? '',
-    downloadUrl: json['downloadUrl'] as String? ?? '',
-    size: (json['size'] as num?)?.toInt(),
-    digest: json['digest'] as String?,
-  );
-}
-
-/// GitHub 最新 Release 信息。
+/// GitHub 最新 Release 信息（仅用于提醒，不在应用内下载）。
 class UpdateRelease {
   final String tagName;
   final String version;
@@ -55,7 +24,6 @@ class UpdateRelease {
   final String notes;
   final String htmlUrl;
   final String? publishedAt;
-  final UpdateAsset? apk;
 
   const UpdateRelease({
     required this.tagName,
@@ -64,7 +32,6 @@ class UpdateRelease {
     required this.notes,
     required this.htmlUrl,
     this.publishedAt,
-    this.apk,
   });
 
   Map<String, dynamic> toJson() => {
@@ -74,7 +41,6 @@ class UpdateRelease {
     'notes': notes,
     'htmlUrl': htmlUrl,
     'publishedAt': publishedAt,
-    'apk': apk?.toJson(),
   };
 
   factory UpdateRelease.fromJson(Map<String, dynamic> json) => UpdateRelease(
@@ -84,9 +50,6 @@ class UpdateRelease {
     notes: json['notes'] as String? ?? '',
     htmlUrl: json['htmlUrl'] as String? ?? '',
     publishedAt: json['publishedAt'] as String?,
-    apk: json['apk'] is Map<String, dynamic>
-        ? UpdateAsset.fromJson(json['apk'] as Map<String, dynamic>)
-        : null,
   );
 }
 
@@ -112,7 +75,7 @@ class UpdateCheckResult {
       currentBuild.isEmpty ? currentVersion : '$currentVersion+$currentBuild';
 }
 
-/// 基于 GitHub Releases 的检查更新、下载校验与 APK 安装服务。
+/// 基于 GitHub Releases 的更新检查服务（只提醒，不下载）。
 ///
 /// 公开仓库无需令牌：未认证请求限制 60 次/小时/IP，因此默认缓存 12 小时，
 /// 启动静默检查使用缓存；设置页手动检查会强制访问网络。
@@ -126,10 +89,7 @@ class UpdateService {
   static const String _apiUrl =
       'https://api.github.com/repos/$repoOwner/$repoName/releases/latest';
   static const String _apiVersion = '2026-03-10';
-  static const String _channelName = 'com.example.comic/apk_installer';
   static const Duration _checkInterval = Duration(hours: 12);
-
-  static const MethodChannel _installerChannel = MethodChannel(_channelName);
 
   /// 检查更新。启动静默检查使用 force=false（优先缓存且尊重已跳过版本）；
   /// 设置页手动检查使用 force=true（强制联网并忽略跳过记录）。
@@ -203,114 +163,6 @@ class UpdateService {
     await _writeCache(cache);
   }
 
-  /// 读取安装包保存目录（Android 缓存目录下的 updates/，FileProvider 已暴露）。
-  Future<Directory> _updateDir() async {
-    final base = await getTemporaryDirectory();
-    final dir = Directory('${base.path}${Platform.pathSeparator}updates');
-    if (!dir.existsSync()) {
-      await dir.create(recursive: true);
-    }
-    return dir;
-  }
-
-  /// 下载 APK 到应用缓存目录，返回本地文件。
-  ///
-  /// [onProgress] 回调已下载字节数与总字节数（总大小未知时为 null）。
-  Future<File> downloadApk(
-    UpdateRelease release, {
-    void Function(int received, int? total)? onProgress,
-  }) async {
-    final asset = release.apk;
-    if (asset == null || asset.downloadUrl.isEmpty) {
-      throw const UpdateException('该版本暂未提供安卓安装包');
-    }
-    final dir = await _updateDir();
-    final safeName = asset.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
-    final file = File(
-      '${dir.path}${Platform.pathSeparator}${safeName.isEmpty ? 'update.apk' : safeName}',
-    );
-
-    // 已下载且完整、校验通过时直接复用，避免重复下载。
-    if (file.existsSync() && await _verifyDownloaded(file, asset)) {
-      return file;
-    }
-    if (file.existsSync()) {
-      await file.delete();
-    }
-
-    final request = http.Request('GET', Uri.parse(asset.downloadUrl));
-    request.headers['User-Agent'] = 'JingYue-Reader';
-    final client = http.Client();
-    IOSink? sink;
-    try {
-      final response = await client
-          .send(request)
-          .timeout(const Duration(seconds: 30));
-      if (response.statusCode != 200) {
-        throw UpdateException('下载失败（HTTP ${response.statusCode}）');
-      }
-      final total = response.contentLength ?? asset.size;
-      sink = file.openWrite();
-      var received = 0;
-      onProgress?.call(0, total);
-      await for (final chunk in response.stream.timeout(
-        const Duration(seconds: 60),
-      )) {
-        sink.add(chunk);
-        received += chunk.length;
-        onProgress?.call(received, total);
-      }
-      await sink.flush();
-      await sink.close();
-      sink = null;
-
-      if (total != null && total > 0 && received != total) {
-        await file.delete();
-        throw const UpdateException('安装包下载不完整，请重试');
-      }
-      if (!await _verifyDownloaded(file, asset)) {
-        await file.delete();
-        throw const UpdateException('安装包校验失败，请重试');
-      }
-      return file;
-    } on UpdateException {
-      rethrow;
-    } catch (e) {
-      if (file.existsSync()) {
-        try {
-          await file.delete();
-        } catch (_) {}
-      }
-      throw UpdateException(_friendlyError(e));
-    } finally {
-      try {
-        await sink?.close();
-      } catch (_) {}
-      client.close();
-    }
-  }
-
-  /// 调起系统安装器。
-  ///
-  /// 返回：`started` = 已调起安装；`permission_required` = 需要用户允许
-  /// “安装未知应用”，已跳转系统设置页，返回后再次点击即可。
-  Future<String> installApk(File file) async {
-    if (!Platform.isAndroid) {
-      throw const UpdateException('当前平台不支持应用内安装，请前往 Release 页面下载');
-    }
-    try {
-      final result = await _installerChannel.invokeMethod<String>(
-        'installApk',
-        {'path': file.path},
-      );
-      return result ?? 'started';
-    } on PlatformException catch (e) {
-      throw UpdateException(e.message ?? '调起系统安装器失败');
-    } on MissingPluginException {
-      throw const UpdateException('当前版本缺少安装组件，请前往 Release 页面下载');
-    }
-  }
-
   Future<UpdateRelease> _fetchLatestRelease(
     String currentVersion,
     String currentBuild,
@@ -342,7 +194,7 @@ class UpdateService {
       if (data is! Map<String, dynamic>) {
         throw const UpdateException('GitHub 返回数据格式异常');
       }
-      return _parseRelease(data, response.request?.url.toString() ?? '');
+      return _parseRelease(data);
     } on UpdateException {
       rethrow;
     } catch (e) {
@@ -352,7 +204,7 @@ class UpdateService {
     }
   }
 
-  UpdateRelease _parseRelease(Map<String, dynamic> data, String fallbackUrl) {
+  UpdateRelease _parseRelease(Map<String, dynamic> data) {
     final tag = (data['tag_name'] as String? ?? '').trim();
     if (tag.isEmpty) {
       throw const UpdateException('最新版本缺少版本标签');
@@ -363,45 +215,7 @@ class UpdateService {
       throw UpdateException('无法识别版本号：$tag');
     }
 
-    final assetsJson = data['assets'];
-    final assets = <Map<String, dynamic>>[];
-    if (assetsJson is List) {
-      for (final item in assetsJson) {
-        if (item is Map<String, dynamic>) assets.add(item);
-      }
-    }
-    final apks = assets.where((a) {
-      final name = (a['name'] as String? ?? '').toLowerCase();
-      return name.endsWith('.apk');
-    }).toList();
-
-    UpdateAsset? selected;
-    if (apks.isNotEmpty) {
-      // 本项目只打包 arm64-v8a：优先 arm64 专用包，其次 universal/通用 APK，
-      // 最后回退到第一个 APK。
-      Map<String, dynamic>? arm64;
-      Map<String, dynamic>? universal;
-      for (final a in apks) {
-        final n = (a['name'] as String? ?? '').toLowerCase();
-        if (n.contains('arm64-v8a')) {
-          arm64 ??= a;
-        } else if (n.contains('universal') ||
-            (!n.contains('armeabi') && !n.contains('x86'))) {
-          universal ??= a;
-        }
-      }
-      final chosen = arm64 ?? universal ?? apks.first;
-      selected = UpdateAsset(
-        name: chosen['name'] as String? ?? 'jingyue.apk',
-        downloadUrl:
-            chosen['browser_download_url'] as String? ??
-            chosen['url'] as String? ??
-            '',
-        size: (chosen['size'] as num?)?.toInt(),
-        digest: chosen['digest'] as String?,
-      );
-    }
-
+    final htmlUrl = (data['html_url'] as String? ?? '').trim();
     return UpdateRelease(
       tagName: tag,
       version: version,
@@ -409,35 +223,11 @@ class UpdateService {
           ? tag
           : (data['name'] as String).trim(),
       notes: (data['body'] as String? ?? '').trim(),
-      htmlUrl:
-          (data['html_url'] as String? ?? '').trim().isEmpty
-              ? fallbackUrl
-              : (data['html_url'] as String).trim(),
+      htmlUrl: htmlUrl.isEmpty
+          ? 'https://github.com/$repoOwner/$repoName/releases'
+          : htmlUrl,
       publishedAt: data['published_at'] as String?,
-      apk: selected,
     );
-  }
-
-  Future<bool> _verifyDownloaded(File file, UpdateAsset asset) async {
-    try {
-      final expectedSize = asset.size;
-      if (expectedSize != null &&
-          expectedSize > 0 &&
-          await file.length() != expectedSize) {
-        return false;
-      }
-      final digest = asset.digest;
-      if (digest != null && digest.toLowerCase().startsWith('sha256:')) {
-        final expected = digest.substring('sha256:'.length).toLowerCase().trim();
-        if (expected.isNotEmpty) {
-          final actual = (await sha256.bind(file.openRead()).first).toString();
-          if (actual.toLowerCase() != expected) return false;
-        }
-      }
-      return true;
-    } catch (_) {
-      return false;
-    }
   }
 
   /// 规范化 tag：去掉前缀 v/V，只保留语义化版本部分。
@@ -473,7 +263,8 @@ class UpdateService {
     if (e is http.ClientException) return '网络请求失败，请稍后重试';
     if (e is FormatException) return '版本信息解析失败，请稍后重试';
     final text = e.toString();
-    if (text.contains('SocketException') || text.contains('Failed host lookup')) {
+    if (text.contains('SocketException') ||
+        text.contains('Failed host lookup')) {
       return '网络不可用，请检查网络连接';
     }
     return '检查更新失败，请稍后重试';
