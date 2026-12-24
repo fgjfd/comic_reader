@@ -19,6 +19,14 @@ class AppConfig {
   AppThemeMode _themeMode = AppThemeMode.light;
   AppThemeMode get themeMode => _themeMode;
 
+  /// 点击震动反馈开关（按钮/切换/切章等，默认开启）
+  bool _clickHapticsEnabled = true;
+  bool get clickHapticsEnabled => _clickHapticsEnabled;
+  Future<void> setClickHapticsEnabled(bool value) async {
+    _clickHapticsEnabled = value;
+    await saveNow();
+  }
+
   /// 电子书阅读字号（默认 17）
   double _epubFontSize = 17.0;
   double get epubFontSize => _epubFontSize;
@@ -249,12 +257,7 @@ class AppConfig {
   }
 
   /// 读取整数配置并限制范围，类型非法时回退默认值
-  static int _readIntInRange(
-    dynamic value,
-    int fallback,
-    int min,
-    int max,
-  ) {
+  static int _readIntInRange(dynamic value, int fallback, int min, int max) {
     if (value is num) {
       return value.toInt().clamp(min, max);
     }
@@ -292,6 +295,9 @@ class AppConfig {
         final themeIndex = json['themeMode'] ?? AppThemeMode.light.index;
         _themeMode = AppThemeMode
             .values[themeIndex.clamp(0, AppThemeMode.values.length - 1)];
+        _clickHapticsEnabled = json['clickHapticsEnabled'] is bool
+            ? json['clickHapticsEnabled'] as bool
+            : true;
         _epubFontSize = (json['epubFontSize'] as num?)?.toDouble() ?? 17.0;
         _epubLineHeight = (json['epubLineHeight'] as num?)?.toDouble() ?? 1.6;
         _epubJustify = json['epubJustify'] ?? false;
@@ -534,6 +540,7 @@ class AppConfig {
       final json = {
         'importMode': _importMode.index,
         'themeMode': _themeMode.index,
+        'clickHapticsEnabled': _clickHapticsEnabled,
         'epubFontSize': _epubFontSize,
         'epubLineHeight': _epubLineHeight,
         'epubJustify': _epubJustify,

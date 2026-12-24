@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 ///
 /// 在此处新增主题后，请同步在 [AppColorScheme.forMode] 中添加对应配色
 enum AppThemeMode {
-  /// 白色（默认，Material 3 紫色基线）
+  /// 默认白（主流浅色：参考 Mihon/Kotatsu/Material 3 蓝种子配色）
   light,
 
   /// 夜间黑（Material 3 紫色基线深色）
@@ -142,23 +142,25 @@ class AppColorScheme {
   static AppColorScheme forMode(AppThemeMode mode) {
     switch (mode) {
       case AppThemeMode.light:
-        // Material 3 紫色基线（seed #6750A4）：低饱和紫强调色 + 带紫调暖白底，克制耐看
+        // 主流默认浅色：近白中性底 + 蓝色强调色
+        // 参考 Mihon (#FEFBFF + #0058CA)、Kotatsu Totoro (#F9F9FF + #3C6090)、
+        // Suwayomi (#FFFFFF + #5B74EF)，默认阅读页使用纯白底
         return const AppColorScheme(
-          scaffoldBackground: Color(0xFFFEF7FF),
+          scaffoldBackground: Color(0xFFFEFBFF),
           cardBackground: Color(0xFFF7F2FA),
-          appBarBackground: Color(0xFFFEF7FF),
-          appBarForeground: Color(0xFF1D1B20),
-          primaryText: Color(0xFF1D1B20),
-          secondaryText: Color(0xFF49454F),
+          appBarBackground: Color(0xFFFEFBFF),
+          appBarForeground: Color(0xFF1B1B1F),
+          primaryText: Color(0xFF1B1B1F),
+          secondaryText: Color(0xFF44464F),
           divider: Color(0xFFCAC4D0),
           iconBackground: Color(0xFFF3EDF7),
-          iconColor: Color(0xFF49454F),
-          comicReaderTopBar: Color.fromARGB(153, 254, 247, 255),
-          comicReaderBackground: Color(0xFFFEF7FF),
-          chapterHeaderBackground: Color(0xFFE7E0EC),
-          chapterHeaderText: Color(0xFF1D1B20),
-          accent: Color(0xFF6750A4),
-          primaryButton: Color(0xFF6750A4),
+          iconColor: Color(0xFF44464F),
+          comicReaderTopBar: Color.fromARGB(153, 254, 251, 255),
+          comicReaderBackground: Color(0xFFFFFFFF),
+          chapterHeaderBackground: Color(0xFFE6E0E9),
+          chapterHeaderText: Color(0xFF1B1B1F),
+          accent: Color(0xFF0058CA),
+          primaryButton: Color(0xFF0058CA),
         );
       case AppThemeMode.dark:
         // Material 3 紫色基线深色：带紫调近黑底 + 亮紫强调色，夜间柔和不刺眼
@@ -198,41 +200,42 @@ class AppColorScheme {
           primaryButton: Color(0xFFC9DCCB),
         );
       case AppThemeMode.lightYellow:
+        // 暖黄护眼（米黄纸感）：提高文字对比度，避免浅色字看不清
         return const AppColorScheme(
-          scaffoldBackground: Color(0xFFF2EBDA),
-          cardBackground: Color(0xFFF7F2E3),
-          appBarBackground: Color(0xFFF7F2E3),
-          appBarForeground: Color(0xFF6B5B47),
-          primaryText: Color(0xFF6B5B47),
-          secondaryText: Color(0xFF9E8E78),
-          divider: Color(0xFFE0D7BF),
-          iconBackground: Color(0xFFE0D7BF),
-          iconColor: Color(0xFF9E8E78),
-          comicReaderTopBar: Color.fromARGB(153, 212, 201, 160),
-          comicReaderBackground: Color(0xFFF2EBDA),
-          chapterHeaderBackground: Color(0xFFD8CDB2),
-          chapterHeaderText: Color(0xFF5F4F3B),
-          accent: Color(0xFFC9A35F),
-          primaryButton: Color(0xFFDED3B8),
+          scaffoldBackground: Color(0xFFFBF4E4),
+          cardBackground: Color(0xFFFFFBF0),
+          appBarBackground: Color(0xFFFFFBF0),
+          appBarForeground: Color(0xFF3F3427),
+          primaryText: Color(0xFF332B20),
+          secondaryText: Color(0xFF6B5E4C),
+          divider: Color(0xFFE5D8BF),
+          iconBackground: Color(0xFFEFE4CE),
+          iconColor: Color(0xFF6B5E4C),
+          comicReaderTopBar: Color.fromARGB(153, 251, 244, 228),
+          comicReaderBackground: Color(0xFFFBF4E4),
+          chapterHeaderBackground: Color(0xFFE9DCC3),
+          chapterHeaderText: Color(0xFF3F3427),
+          accent: Color(0xFF7A4E22),
+          primaryButton: Color(0xFF7A4E22),
         );
       case AppThemeMode.sepia:
-        // Kindle 风格羊皮纸：米黄底 + 深棕字，长时间阅读柔和
+        // 羊皮纸（Kindle Sepia 风格）：底 #FBF0D9 + 深棕字 #3F3323，长时间阅读柔和
         return const AppColorScheme(
-          scaffoldBackground: Color(0xFFF5EFE1),
-          cardBackground: Color(0xFFFBF7EC),
-          appBarBackground: Color(0xFFFBF7EC),
-          appBarForeground: Color(0xFF5C4A3A),
-          primaryText: Color(0xFF5C4A3A),
-          secondaryText: Color(0xFF94826C),
-          divider: Color(0xFFE4DAC6),
-          iconBackground: Color(0xFFE4DAC6),
-          iconColor: Color(0xFF94826C),
-          comicReaderTopBar: Color.fromARGB(153, 230, 220, 200),
-          comicReaderBackground: Color(0xFFF5EFE1),
-          chapterHeaderBackground: Color(0xFFDCCFB4),
-          chapterHeaderText: Color(0xFF4A3B2E),
-          accent: Color(0xFFB08D57),
-          primaryButton: Color(0xFFDFD3BC),
+          scaffoldBackground: Color(0xFFFBF0D9),
+          cardBackground: Color(0xFFFFF7E8),
+          appBarBackground: Color(0xFFFFF7E8),
+          appBarForeground: Color(0xFF3F3323),
+          primaryText: Color(0xFF3F3323),
+          secondaryText: Color(0xFF6B5A45),
+          divider: Color(0xFFE4D3B4),
+          iconBackground: Color(0xFFF1E2C6),
+          iconColor: Color(0xFF6B5A45),
+          comicReaderTopBar: Color.fromARGB(153, 251, 240, 217),
+          comicReaderBackground: Color(0xFFFBF0D9),
+          chapterHeaderBackground: Color(0xFFEBD9BA),
+          chapterHeaderText: Color(0xFF3F3323),
+          accent: Color(0xFF7A4E22),
+          primaryButton: Color(0xFF7A4E22),
         );
       case AppThemeMode.blueDark:
         // Tokyo Night Night：低饱和蓝黑底 + 亮蓝紫强调色，科技感夜间阅读
@@ -545,7 +548,7 @@ class AppColorScheme {
   static String displayName(AppThemeMode mode) {
     switch (mode) {
       case AppThemeMode.light:
-        return '白色';
+        return '默认白';
       case AppThemeMode.dark:
         return '夜间黑';
       case AppThemeMode.eyeCare:

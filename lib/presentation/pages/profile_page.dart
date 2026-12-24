@@ -5,6 +5,7 @@ import '../../core/utils/app_navigator.dart';
 import '../../core/themes/theme_controller.dart';
 import 'preferences_page.dart';
 import 'settings_page.dart';
+import 'source_search_page.dart';
 import '../widgets/import_file_action.dart';
 import '../widgets/pressable.dart';
 import '../widgets/transfer_progress_dialog.dart';
@@ -135,6 +136,22 @@ class _ProfilePageState extends State<ProfilePage> {
                       subtitle: '支持 PDF / ZIP / CBZ / EPUB / TXT，可批量导入，支持后台运行',
                       onTap: _importFiles,
                       isLoading: _isImportingNow,
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                color: c.cardBackground,
+                margin: const EdgeInsets.only(bottom: 10),
+                child: Column(
+                  children: [
+                    _buildMenuItem(
+                      icon: Icons.public,
+                      title: '在线漫画源',
+                      subtitle: '漫蛙1 · 搜索公开章节并下载到书架',
+                      onTap: () {
+                        AppNavigator.push(context, const SourceSearchPage());
+                      },
                     ),
                   ],
                 ),

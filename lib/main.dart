@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_skill/flutter_skill.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'core/services/update_service.dart';
@@ -15,6 +14,7 @@ import 'presentation/pages/profile_page.dart';
 import 'presentation/widgets/font_settings_dialog.dart';
 import 'presentation/widgets/pressable.dart';
 import 'presentation/widgets/update_dialog.dart';
+import 'core/utils/haptics.dart';
 
 /// 全局主题控制器单例
 final ThemeController _themeController = ThemeController();
@@ -241,7 +241,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   /// 导航项点击事件处理函数（带动画滑到对应页）
   void _onItemTapped(int index) {
-    HapticFeedback.selectionClick();
+    AppHaptics.selectionClick();
     setState(() {
       _selectedIndex = index; // 更新选中的导航项索引
     });

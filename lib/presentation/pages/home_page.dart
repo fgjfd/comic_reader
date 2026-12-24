@@ -1,13 +1,13 @@
 import 'dart:io';
 import '../../core/utils/cover_cache.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:reorderable_grid_view/reorderable_grid_view.dart';
 import 'comic_detail_page.dart';
 import 'epub_detail_page.dart';
 import 'pdf_detail_page.dart';
 import 'custom_group_page.dart';
+import 'source_search_page.dart';
 import '../widgets/add_comics_sheet.dart';
 import '../widgets/import_file_action.dart';
 import '../widgets/pressable.dart';
@@ -18,6 +18,7 @@ import '../../core/utils/group_manager.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/themes/theme_controller.dart';
 import '../../core/themes/app_colors.dart';
+import '../../core/utils/haptics.dart';
 
 /// 首页：直接网格展示已导入的书（漫画/电子书/PDF）
 ///
@@ -419,7 +420,7 @@ class _HomePageState extends State<HomePage> {
 
   /// 长按漫画弹出操作菜单（修改名称/修改封面/删除）
   Future<void> _showComicActions(Comic comic) async {
-    HapticFeedback.mediumImpact();
+    AppHaptics.mediumImpact();
     final c = _themeController.colors;
     final action = await showModalBottomSheet<String>(
       context: context,
@@ -634,7 +635,7 @@ class _HomePageState extends State<HomePage> {
   /// 长按删除漫画（单本）
   Future<void> _deleteComic(Comic comic) async {
     // 长按震动反馈
-    HapticFeedback.mediumImpact();
+    AppHaptics.mediumImpact();
     final c = _themeController.colors;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -709,6 +710,22 @@ class _HomePageState extends State<HomePage> {
           foregroundColor: c.appBarForeground,
           elevation: 0,
           actions: [
+            // 在线漫画源入口：搜索并下载公开章节到本地书架
+            IconButton(
+              icon: Icon(Icons.travel_explore, color: c.iconColor),
+              tooltip: '在线漫画源',
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const SourceSearchPage(),
+                  ),
+                );
+                if (!mounted) return;
+                await _loadComics();
+                if (mounted) setState(() {});
+              },
+            ),
             // 右上角统一设置菜单：排序方式 + 书架图标大小
             PopupMenuButton<String>(
               icon: Icon(Icons.tune, color: c.iconColor),
@@ -1077,7 +1094,7 @@ class _HomePageState extends State<HomePage> {
 
   /// 长按文件夹：震动 + 改名/删除菜单
   Future<void> _showFolderActions(CustomGroup group) async {
-    HapticFeedback.mediumImpact();
+    AppHaptics.mediumImpact();
     final c = _themeController.colors;
     final action = await showModalBottomSheet<String>(
       context: context,
@@ -1450,12 +1467,12 @@ class _HomePageState extends State<HomePage> {
 
   /// 拖拽开始反馈：震动
   void _onDragStartFeedback() {
-    HapticFeedback.mediumImpact();
+    AppHaptics.mediumImpact();
   }
 
   /// 拖拽碰撞反馈：与不同图片交换时的轻震动
   void _onDragSwapFeedback() {
-    HapticFeedback.selectionClick();
+    AppHaptics.selectionClick();
   }
 
   /// 默认排序网格拖拽反馈：仅显示封面图（圆角），不带动画标题文字
@@ -1565,7 +1582,7 @@ class _HomePageState extends State<HomePage> {
 
   /// 长按书架层：更改名称 / 删除该层
   Future<void> _showShelfActions(CustomGroup group) async {
-    HapticFeedback.mediumImpact();
+    AppHaptics.mediumImpact();
     final c = _themeController.colors;
     // 计算该层在书架中的位置，决定上移/下移是否可用
     final shelves = _groups.where((g) => g.kind == 'shelf').toList();
@@ -1813,7 +1830,7 @@ class _HomePageState extends State<HomePage> {
 
   /// 长按书架层中的书：修改名称/修改封面/移出该层
   Future<void> _showShelfComicActions(CustomGroup group, Comic comic) async {
-    HapticFeedback.mediumImpact();
+    AppHaptics.mediumImpact();
     final c = _themeController.colors;
     final action = await showModalBottomSheet<String>(
       context: context,

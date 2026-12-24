@@ -1,7 +1,6 @@
 ﻿import 'dart:async';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:pdfrx/pdfrx.dart';
 import '../../core/utils/pdf_password_cache.dart';
 import '../../core/utils/reader_scroll_physics.dart';
@@ -10,6 +9,7 @@ import '../../core/utils/comic_manager.dart';
 import '../../core/utils/app_config.dart';
 import '../../core/utils/bookmark_manager.dart';
 import '../../core/themes/theme_controller.dart';
+import '../../core/utils/haptics.dart';
 
 /// PDF 婕敾闃呰椤?///
 /// 鐢?pdfrx 瀹炴椂娓叉煋 PDF 椤甸潰锛岀珫鍚戞棤缂濊鎺ユ粴鍔細
@@ -181,7 +181,7 @@ class _PdfViewPageState extends State<PdfViewPage> {
       _currentChapterIndex = index;
     });
     _currentChapterNotifier.value = index;
-    HapticFeedback.selectionClick();
+    AppHaptics.selectionClick();
     if (_scrollController.hasClients) {
       _scrollController.jumpTo(0);
     }
@@ -1026,7 +1026,7 @@ class _PdfListViewState extends State<_PdfListView> {
 
   /// 打开全屏缩放查看页（双击进入）
   void _openZoomView(PdfDocument document, int pageNumber) {
-    HapticFeedback.lightImpact();
+    AppHaptics.lightImpact();
     final cfg = AppConfig();
     final c = ThemeController().colors;
     Navigator.of(context).push(

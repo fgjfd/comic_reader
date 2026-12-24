@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+
+import '../../core/utils/haptics.dart';
 
 /// 统一的按压反馈容器：
 /// - 按下时轻微缩放（默认 0.97，120ms easeOutCubic）
@@ -49,13 +50,13 @@ class _PressableState extends State<Pressable> {
     if (!widget.enableHaptic) return;
     switch (type) {
       case HapticFeedbackType.selectionClick:
-        HapticFeedback.selectionClick();
+        AppHaptics.selectionClick();
         break;
       case HapticFeedbackType.lightImpact:
-        HapticFeedback.lightImpact();
+        AppHaptics.lightImpact();
         break;
       case HapticFeedbackType.mediumImpact:
-        HapticFeedback.mediumImpact();
+        AppHaptics.mediumImpact();
         break;
     }
   }

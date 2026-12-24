@@ -1,7 +1,7 @@
 # 鲸阅 (JingYue) — 本地漫画 / PDF / 电子书阅读器
 
-一个基于 Flutter 的本地阅读应用，支持 **图片漫画（ZIP/CBZ）**、**PDF**、**EPUB**、**TXT**。
-无需账号、无网络书源，书籍全部保存在本机；更新包托管在 GitHub Releases。
+一个基于 Flutter 的阅读应用，支持 **图片漫画（ZIP/CBZ/在线源）**、**PDF**、**EPUB**、**TXT**。
+书籍保存在本机；另提供可选的在线漫画源（漫蛙1）将公开章节下载到书架后离线阅读；更新包托管在 GitHub Releases。
 
 ## 功能
 
@@ -18,10 +18,22 @@
   固定版式 EPUB 自动走图片漫画阅读器；支持章节预存。
 - **TXT**：自动识别 UTF-8 / GBK，支持按段落/按行拆分章节、字体排版设置。
 - 阅读进度、自动/手动书签、章节切换手势、阅读时长统计、自定义分组/书架排序、多套主题。
+- **主题**：默认浅色参考 Mihon/Kotatsu/Suwayomi 的主流方案（近白底 `#FEFBFF` + 蓝色强调 `#0058CA`、默认阅读页纯白）；
+  保留暖黄护眼（`#FBF4E4`）、羊皮纸/Kindle 暖黄（`#FBF0D9` + 深棕字 `#3F3323`）、豆沙绿与 Catppuccin/Nord/Dracula/Solarized/Gruvbox 等 20 套主题。
 - **界面与手感**：浮动胶囊底部导航栏；书籍/文件夹/列表项统一按压缩放与触觉反馈；
   首页排序 Chips、空状态一键导入；阅读器切章触觉反馈与章节内页码显示；
   PDF 双击全屏高清缩放查看（2.5x 分块渲染、双指缩放、拖动、双击还原）。
+- **点击震动开关**：设置页可关闭/开启所有点击、切页、切章与长按震动反馈。
 - 已移除旧版“负一页”侧滑面板及其手势设置。
+
+### 在线漫画源（漫蛙1）
+- 入口：首页右上角「在线漫画源」图标 / 「我的 → 在线漫画源」。
+- 搜索漫画 → 查看详情与章节 → 「下载公开章节到书架并阅读」：图片经 AES 解密后按现有本地目录结构保存，
+  自动加入书架并复用现有进度/书签/缩放/色彩增强阅读器。
+- 只读取公开接口与公开章节，VIP/付费章节标记为锁定并跳过；请支持正版。
+- 源架构：`lib/core/sources/`（`ComicSource` 抽象 + `ManwaSource` + `SourceDownloadService`）。
+- 参考资料：`docs/manga_sources/`（从 `My Project/通用漫画下载器` 复制的爬虫指南、15 个站点参考实现、
+  Venera 官方源分析与 LEGAL，仅作学习参考）。
 
 ### 导入与存储
 - 支持批量导入 `zip` / `cbz` / `epub` / `pdf` / `txt`（含包含 PDF 的 ZIP）。
@@ -51,7 +63,7 @@
 
 ## 发版流程
 
-1. 修改 `pubspec.yaml` 版本号，例如 `1.20.0+14`（`+` 后为 versionCode，必须递增）。
+1. 修改 `pubspec.yaml` 版本号，例如 `1.21.0+15`（`+` 后为 versionCode，必须递增）。
 2. 构建正式签名包：
    ```bash
    flutter build apk --release
@@ -59,11 +71,11 @@
    产物：`build/app/outputs/flutter-apk/app-release.apk`。
 3. 打标签并推送：
    ```bash
-   git tag v1.20.0
+   git tag v1.21.0
    git push origin main --tags
    ```
-4. 在 GitHub 创建 Release（标签 `v1.20.0`，不要勾选 prerelease），上传 APK 并重命名为
-   `jingyue-v1.20.0-arm64-v8a.apk`；更新说明保持简洁（App 更新弹窗不展示说明，只在 GitHub 页面显示）。
+4. 在 GitHub 创建 Release（标签 `v1.21.0`，不要勾选 prerelease），上传 APK 并重命名为
+   `jingyue-v1.21.0-arm64-v8a.apk`；更新说明保持简洁（App 更新弹窗不展示说明，只在 GitHub 页面显示）。
 5. 把新 APK 上传到夸克网盘，并将最新分享链接更新到 `lib/core/constants/app_links.dart`
    的 `kQuarkDownloadUrl` 后重新发版。
 6. App 端读取 `/releases/latest`，用语义化版本比较 `tag_name` 与当前版本，只弹提醒。

@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/constants/app_links.dart';
 import '../../core/services/update_service.dart';
 import '../../core/themes/theme_controller.dart';
+import '../../core/utils/haptics.dart';
 
 /// 弹出更新提醒对话框（只提示有新版本，不展示更新说明、不应用内下载）。
 Future<void> showUpdateDialog(BuildContext context, UpdateCheckResult result) {
@@ -55,7 +56,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
   Future<void> _copyQuarkLink() async {
     await Clipboard.setData(const ClipboardData(text: kQuarkDownloadUrl));
     if (!mounted) return;
-    HapticFeedback.selectionClick();
+    AppHaptics.selectionClick();
     setState(() {
       _copied = true;
       _linkError = null;

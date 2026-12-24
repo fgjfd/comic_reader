@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:reorderable_grid_view/reorderable_grid_view.dart';
 import '../../core/models/comic_model.dart';
@@ -13,6 +12,7 @@ import '../widgets/add_comics_sheet.dart';
 import '../pages/comic_detail_page.dart';
 import '../pages/epub_detail_page.dart';
 import '../pages/pdf_detail_page.dart';
+import '../../core/utils/haptics.dart';
 
 /// 自定义分组（文件夹）详情页
 ///
@@ -119,7 +119,7 @@ class _CustomGroupPageState extends State<CustomGroupPage> {
 
   /// 长按书卡：修改名称 / 修改封面 / 移出文件夹
   Future<void> _showComicActions(Comic comic) async {
-    HapticFeedback.mediumImpact();
+    AppHaptics.mediumImpact();
     final c = _themeController.colors;
     final action = await showModalBottomSheet<String>(
       context: context,
@@ -762,7 +762,7 @@ class _CustomGroupPageState extends State<CustomGroupPage> {
                         },
                       ),
                       onDragStart: (_) {
-                        HapticFeedback.mediumImpact();
+                        AppHaptics.mediumImpact();
                       },
                       onReorder: (oldIndex, newIndex) {
                         // 长按后未移动 → 弹书操作菜单
@@ -773,7 +773,7 @@ class _CustomGroupPageState extends State<CustomGroupPage> {
                           return;
                         }
                         // 与不同图片碰撞 → 轻震动
-                        HapticFeedback.selectionClick();
+                        AppHaptics.selectionClick();
                         // 同步更新内存并重建（避免放下后先回原位再跳新位）
                         final names = List<String>.from(
                           widget.group.comicNames,

@@ -2,7 +2,6 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:photo_view/photo_view_gallery.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
@@ -14,6 +13,7 @@ import '../../core/utils/image_dimension_reader.dart';
 import '../../core/utils/bookmark_manager.dart';
 import '../../core/themes/theme_controller.dart';
 import '../../core/models/comic_model.dart';
+import '../../core/utils/haptics.dart';
 
 class ComicViewPage extends StatefulWidget {
   final String? comicName;
@@ -209,7 +209,7 @@ class _ComicViewPageState extends State<ComicViewPage> {
     if (newChapterIndex != _currentChapterIndex ||
         newImagePosition != _currentImagePosition) {
       if (newChapterIndex != _currentChapterIndex) {
-        HapticFeedback.selectionClick();
+        AppHaptics.selectionClick();
       }
       setState(() {
         _currentChapterIndex = newChapterIndex;
@@ -255,7 +255,7 @@ class _ComicViewPageState extends State<ComicViewPage> {
       if (newChapterIndex != _currentChapterIndex ||
           newImagePosition != _currentImagePosition) {
         if (newChapterIndex != _currentChapterIndex) {
-          HapticFeedback.selectionClick();
+          AppHaptics.selectionClick();
         }
         setState(() {
           _currentChapterIndex = newChapterIndex;
