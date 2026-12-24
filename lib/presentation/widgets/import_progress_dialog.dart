@@ -61,6 +61,16 @@ void showImportProgressDialog(
                     '${(percentage * 100).toInt()}%',
                     style: const TextStyle(fontSize: 12, color: Colors.grey),
                   ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    '点击「后台运行」或关闭弹窗后，导入会在后台继续；\n可在「设置 → 传输进度」或再次点击「导入文件」查看',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: Colors.grey,
+                      height: 1.4,
+                    ),
+                  ),
                 ],
               );
             },

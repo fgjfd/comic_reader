@@ -1,14 +1,17 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
+import '../../core/utils/transfer_manager.dart';
 import '../../core/utils/zip_importer.dart';
 import '../../core/utils/comic_manager.dart';
 import 'import_progress_dialog.dart';
+import 'transfer_progress_dialog.dart';
 
 /// 选择文件并批量导入（首页空状态 / 我的页共用）
 ///
-/// 支持 ZIP / CBZ / EPUB / PDF / TXT 多选导入，展示进度弹窗，
-/// 完成后通过 SnackBar 提示成功/失败结果。
+/// 支持 ZIP / CBZ / EPUB / PDF / TXT 多选导入，展示进度弹窗；
+/// 弹窗可点击「后台运行」或关闭，导入继续在后台执行，之后可再次点击
+/// 「导入文件」或到设置 → 传输进度查看实时进度。
 ///
 /// - [onImportStarted] 在选中文件、真正开始导入时调用
 /// - [onImportEnded] 在导入流程结束（成功或异常）时调用
@@ -18,18 +21,26 @@ Future<void> pickAndImportFiles(
   VoidCallback? onImportEnded,
 }) async {
   final comicManager = ComicManager();
-  if (comicManager.isImporting) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('正在导入中，请稍候...')));
+  if (comicManager.isImporting || TransferManager.instance.isActive) {
+    showTransferProgressDialog(context);
     return;
   }
 
-  final picked = await FilePicker.platform.pickFiles(
-    type: FileType.custom,
-    allowedExtensions: ['zip', 'cbz', 'epub', 'pdf', 'txt'],
-    allowMultiple: true,
-  );
+  FilePickerResult? picked;
+  try {
+    picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['zip', 'cbz', 'epub', 'pdf', 'txt'],
+      allowMultiple: true,
+    );
+  } catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('无法打开文件选择器：$e')));
+    }
+    return;
+  }
   if (picked == null || picked.files.isEmpty) return;
 
   final files = picked.files
@@ -44,12 +55,19 @@ Future<void> pickAndImportFiles(
   final progressController = StreamController<ImportProgress>.broadcast();
   // 记录进度对话框是否还开着（后台运行/外部关闭后为 false）
   var dialogOpen = true;
+  var importDone = false;
   showImportProgressDialog(
     context,
     controller: progressController,
     title: '正在导入文件',
     onDialogClosed: () {
       dialogOpen = false;
+      // 用户主动关闭（后台运行）：提示任务仍在后台继续
+      if (!importDone && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已转入后台导入，可在「设置 → 传输进度」查看')),
+        );
+      }
     },
   );
 
@@ -60,6 +78,7 @@ Future<void> pickAndImportFiles(
         progressController.add(progress);
       },
     );
+    importDone = true;
 
     if (!context.mounted) return;
 
@@ -80,6 +99,19 @@ Future<void> pickAndImportFiles(
         duration: const Duration(seconds: 4),
       ),
     );
+  } catch (e) {
+    importDone = true;
+    if (context.mounted) {
+      if (dialogOpen) {
+        if (Navigator.of(context, rootNavigator: true).canPop()) {
+          Navigator.of(context, rootNavigator: true).pop();
+        }
+        dialogOpen = false;
+      }
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('导入失败：$e')));
+    }
   } finally {
     await progressController.close();
     onImportEnded?.call();

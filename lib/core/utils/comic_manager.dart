@@ -1,4 +1,4 @@
-﻿import 'dart:io';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/comic_model.dart';
@@ -452,115 +452,123 @@ class ComicManager {
   }) async {
     final result = BatchImportResult();
     if (paths.isEmpty) return result;
+    if (isImporting) {
+      result.errors.add('已有导入任务正在进行中');
+      return result;
+    }
+    isImporting = true;
     // 全局任务进度（供设置页传输进度查看）
     TransferManager.instance.begin('import', '正在导入文件…');
-
-    // PDF 文件单独一批处理：多个 PDF 每个生成独立漫画
-    final pdfFiles = paths
-        .where((f) => f.toLowerCase().endsWith('.pdf'))
-        .toList();
-    if (pdfFiles.isNotEmpty) {
-      onProgress?.call(
-        ImportProgress(
-          stage: '导入',
-          current: 0,
-          total: 1,
-          message: '正在导入 ${pdfFiles.length} 个 PDF...',
-        ),
-      );
-      TransferManager.instance.update(0, pdfFiles.length, '', '正在导入 PDF…');
-      try {
-        final newComics = await PdfImporter.importPdfFiles(
-          comics,
-          onProgress: onProgress,
-          filePaths: pdfFiles,
-        );
-        for (final c in newComics) {
-          await saveComic(c);
-          result.success++;
-        }
-      } catch (e) {
-        result.errors.add('PDF: $e');
-      }
-    }
-
-    // 其余文件（zip/cbz/epub/txt）并发导入：
-    // 解压 + 图片尺寸读取是 CPU/IO 密集且相互独立，可并行加速；
-    // 但无限制并行会让磁盘/CPU 饱和反而更慢，并发数可在设置中调节。
-    // 保存到书架在导入完成后统一串行执行，避免并发写 comics.json。
-    final others = paths
-        .where((f) => !f.toLowerCase().endsWith('.pdf'))
-        .toList();
-
-    final maxConcurrent = AppConfig().importThreads.clamp(1, 8);
-    var nextIndex = 0;
-    final importedComics = <Comic>[];
-
-    Future<void> worker() async {
-      while (true) {
-        final i = nextIndex++;
-        if (i >= others.length) return;
-        final filePath = others[i];
-        final ext = filePath.split('.').last.toLowerCase();
-        final fileName = filePath.split(Platform.pathSeparator).last;
-
+    try {
+      // PDF 文件单独一批处理：多个 PDF 每个生成独立漫画
+      final pdfFiles = paths
+          .where((f) => f.toLowerCase().endsWith('.pdf'))
+          .toList();
+      if (pdfFiles.isNotEmpty) {
         onProgress?.call(
           ImportProgress(
             stage: '导入',
-            current: i,
-            total: others.length,
-            message: '正在导入 (${i + 1}/${others.length}) $fileName',
+            current: 0,
+            total: 1,
+            message: '正在导入 ${pdfFiles.length} 个 PDF...',
           ),
         );
-        TransferManager.instance.update(
-          i,
-          others.length,
-          fileName,
-          '正在导入 (${i + 1}/${others.length})',
-        );
-
+        TransferManager.instance.update(0, pdfFiles.length, '', '正在导入 PDF…');
         try {
-          // 已导入/正在导入的书都视为已存在，避免并发下同名重复导入
-          final existing = List<Comic>.from(comics)..addAll(importedComics);
-          Comic? newComic;
-          if (ext == 'epub') {
-            newComic = await EpubImporter.importEpub(
-              existing,
-              onProgress: onProgress,
-              filePath: filePath,
-            );
-          } else if (ext == 'txt') {
-            newComic = await TxtImporter.importTxt(
-              filePath: filePath,
-              existingComics: existing,
-            );
-          } else {
-            newComic = await ZipImporter.importZip(
-              existing,
-              onProgress: onProgress,
-              filePath: filePath,
-            );
-          }
-
-          if (newComic != null) {
-            importedComics.add(newComic);
+          final newComics = await PdfImporter.importPdfFiles(
+            comics,
+            onProgress: onProgress,
+            filePaths: pdfFiles,
+          );
+          for (final c in newComics) {
+            await saveComic(c);
             result.success++;
           }
         } catch (e) {
-          result.errors.add('$fileName: $e');
+          result.errors.add('PDF: $e');
         }
       }
-    }
 
-    // 启动并发 worker
-    await Future.wait(List.generate(maxConcurrent, (_) => worker()));
+      // 其余文件（zip/cbz/epub/txt）并发导入：
+      // 解压 + 图片尺寸读取是 CPU/IO 密集且相互独立，可并行加速；
+      // 但无限制并行会让磁盘/CPU 饱和反而更慢，并发数可在设置中调节。
+      // 保存到书架在导入完成后统一串行执行，避免并发写 comics.json。
+      final others = paths
+          .where((f) => !f.toLowerCase().endsWith('.pdf'))
+          .toList();
 
-    // 全部导入完成后统一保存到书架（串行写盘）
-    for (final c in importedComics) {
-      await saveComic(c);
+      final maxConcurrent = AppConfig().importThreads.clamp(1, 8);
+      var nextIndex = 0;
+      final importedComics = <Comic>[];
+
+      Future<void> worker() async {
+        while (true) {
+          final i = nextIndex++;
+          if (i >= others.length) return;
+          final filePath = others[i];
+          final ext = filePath.split('.').last.toLowerCase();
+          final fileName = filePath.split(Platform.pathSeparator).last;
+
+          onProgress?.call(
+            ImportProgress(
+              stage: '导入',
+              current: i,
+              total: others.length,
+              message: '正在导入 (${i + 1}/${others.length}) $fileName',
+            ),
+          );
+          TransferManager.instance.update(
+            i,
+            others.length,
+            fileName,
+            '正在导入 (${i + 1}/${others.length})',
+          );
+
+          try {
+            // 已导入/正在导入的书都视为已存在，避免并发下同名重复导入
+            final existing = List<Comic>.from(comics)..addAll(importedComics);
+            Comic? newComic;
+            if (ext == 'epub') {
+              newComic = await EpubImporter.importEpub(
+                existing,
+                onProgress: onProgress,
+                filePath: filePath,
+              );
+            } else if (ext == 'txt') {
+              newComic = await TxtImporter.importTxt(
+                filePath: filePath,
+                existingComics: existing,
+              );
+            } else {
+              newComic = await ZipImporter.importZip(
+                existing,
+                onProgress: onProgress,
+                filePath: filePath,
+              );
+            }
+
+            if (newComic != null) {
+              importedComics.add(newComic);
+              result.success++;
+            }
+          } catch (e) {
+            result.errors.add('$fileName: $e');
+          }
+        }
+      }
+
+      // 启动并发 worker
+      await Future.wait(List.generate(maxConcurrent, (_) => worker()));
+
+      // 全部导入完成后统一保存到书架（串行写盘）
+      for (final c in importedComics) {
+        await saveComic(c);
+      }
+      return result;
+    } finally {
+      TransferManager.instance.finish();
+      isImporting = false;
     }
-    TransferManager.instance.finish();
-    return result;
   }
 
   Future<Directory> getAppDirectory() async {

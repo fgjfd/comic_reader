@@ -1,11 +1,11 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import '../../core/services/update_service.dart';
 import '../../core/utils/comic_manager.dart';
 import '../../core/utils/app_config.dart';
-import '../../core/utils/transfer_manager.dart';
 import '../../core/themes/theme_controller.dart';
 import '../widgets/pressable.dart';
+import '../widgets/transfer_progress_dialog.dart';
 import '../widgets/update_dialog.dart';
 import 'comic_manage_page.dart';
 
@@ -23,65 +23,65 @@ class _SettingsPageState extends State<SettingsPage> {
   int _comicCount = 0;
   int _chapterCount = 0;
   int _imageCount = 0;
-ImportMode _importMode = ImportMode.progressive;
-int _epubPrefetchChapters = 8;
-int _importThreads = 2;
-String _appVersion = '';
-bool _checkingUpdate = false;
+  ImportMode _importMode = ImportMode.progressive;
+  int _epubPrefetchChapters = 8;
+  int _importThreads = 2;
+  String _appVersion = '';
+  bool _checkingUpdate = false;
 
-String get _displayVersion => _appVersion.isEmpty ? '1.2.1' : _appVersion;
+  String get _displayVersion => _appVersion.isEmpty ? '1.2.2' : _appVersion;
 
-@override
-void initState() {
-  super.initState();
-  _loadStatistics();
-  _loadConfig();
-  _loadAppVersion();
-  // 监听全局主题变化，切换主题时立即刷新当前页面
-  _themeController.addListener(_onThemeChanged);
-}
-
-Future<void> _loadAppVersion() async {
-  try {
-    final info = await PackageInfo.fromPlatform();
-    if (!mounted) return;
-    setState(() {
-      _appVersion = info.version;
-    });
-  } catch (_) {
-    // 读取失败时使用内置默认版本号
+  @override
+  void initState() {
+    super.initState();
+    _loadStatistics();
+    _loadConfig();
+    _loadAppVersion();
+    // 监听全局主题变化，切换主题时立即刷新当前页面
+    _themeController.addListener(_onThemeChanged);
   }
-}
 
-Future<void> _checkUpdate() async {
-  if (_checkingUpdate) return;
-  setState(() {
-    _checkingUpdate = true;
-  });
-  try {
-    final result = await UpdateService.instance.checkForUpdate(force: true);
-    if (!mounted) return;
-    if (result.isError) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(result.error ?? '检查更新失败')),
-      );
-      return;
-    }
-    if (result.hasUpdate && result.release != null) {
-      await showUpdateDialog(context, result);
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已是最新版本 v${result.currentVersion}')),
-      );
-    }
-  } finally {
-    if (mounted) {
+  Future<void> _loadAppVersion() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (!mounted) return;
       setState(() {
-        _checkingUpdate = false;
+        _appVersion = info.version;
       });
+    } catch (_) {
+      // 读取失败时使用内置默认版本号
     }
   }
-}
+
+  Future<void> _checkUpdate() async {
+    if (_checkingUpdate) return;
+    setState(() {
+      _checkingUpdate = true;
+    });
+    try {
+      final result = await UpdateService.instance.checkForUpdate(force: true);
+      if (!mounted) return;
+      if (result.isError) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(result.error ?? '检查更新失败')));
+        return;
+      }
+      if (result.hasUpdate && result.release != null) {
+        await showUpdateDialog(context, result);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已是最新版本 v${result.currentVersion}')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _checkingUpdate = false;
+        });
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -149,16 +149,16 @@ Future<void> _checkUpdate() async {
                     },
                     child: Column(
                       children: [
-                  RadioListTile<ImportMode>(
-                    title: const Text('渐进式加载'),
-                    subtitle: const Text('先加载前10章图片尺寸，其余后台加载'),
-                    value: ImportMode.progressive,
-                  ),
-                  RadioListTile<ImportMode>(
-                    title: const Text('一次性加载'),
-                    subtitle: const Text('导入时加载所有图片尺寸'),
-                    value: ImportMode.allAtOnce,
-                  ),
+                        RadioListTile<ImportMode>(
+                          title: const Text('渐进式加载'),
+                          subtitle: const Text('先加载前10章图片尺寸，其余后台加载'),
+                          value: ImportMode.progressive,
+                        ),
+                        RadioListTile<ImportMode>(
+                          title: const Text('一次性加载'),
+                          subtitle: const Text('导入时加载所有图片尺寸'),
+                          value: ImportMode.allAtOnce,
+                        ),
                       ],
                     ),
                   ),
@@ -222,11 +222,8 @@ Future<void> _checkUpdate() async {
                     },
                     child: Column(
                       children: [
-                  for (final v in [0, 2, 4, 8, 16, -1])
-                    RadioListTile<int>(
-                      title: Text(label(v)),
-                      value: v,
-                    ),
+                        for (final v in [0, 2, 4, 8, 16, -1])
+                          RadioListTile<int>(title: Text(label(v)), value: v),
                       ],
                     ),
                   ),
@@ -259,71 +256,9 @@ Future<void> _checkUpdate() async {
 
   /// 传输进度查看弹窗（实时反映导入任务进度）
   void _showTransferStatus() {
-    final c = _themeController.colors;
-    showDialog<void>(
-      context: context,
-      builder: (context) {
-        return ListenableBuilder(
-          listenable: TransferManager.instance,
-          builder: (context, _) {
-            final tm = TransferManager.instance;
-            final typeName = switch (tm.taskType) {
-              'import' => '导入',
-              'restore' => '恢复',
-              _ => '',
-            };
-            return AlertDialog(
-              title: Text(typeName.isEmpty ? '传输进度' : '$typeName进度'),
-              content: tm.isActive
-                  ? Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        LinearProgressIndicator(value: tm.progress),
-                        const SizedBox(height: 12),
-                        Text(
-                          '${(tm.progress * 100).round()}%  '
-                          '(${tm.done}/${tm.total})',
-                          style: TextStyle(
-                            fontSize: 14,
-                            color: c.primaryText,
-                          ),
-                        ),
-                        if (tm.current.isNotEmpty) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            '正在处理：${tm.current}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 11, color: c.secondaryText),
-                          ),
-                        ],
-                        if (tm.message.isNotEmpty) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            tm.message,
-                            style: TextStyle(fontSize: 12, color: c.secondaryText),
-                          ),
-                        ],
-                      ],
-                    )
-                  : Text(
-                      '当前没有进行中的任务',
-                      style: TextStyle(color: c.secondaryText),
-                    ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text('关闭'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
+    showTransferProgressDialog(context);
   }
 
-  /// 传输设置弹窗：导入线程数
   void _showTransferSettings() {
     final c = _themeController.colors;
     showDialog<void>(
@@ -406,6 +341,7 @@ Future<void> _checkUpdate() async {
       },
     );
   }
+
   void _showClearAllDataConfirmDialog() {
     showDialog(
       context: context,

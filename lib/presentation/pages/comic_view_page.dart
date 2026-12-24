@@ -1,4 +1,4 @@
-﻿import 'dart:io';
+import 'dart:io';
 import 'dart:math';
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -720,10 +720,7 @@ class _ComicViewPageState extends State<ComicViewPage> {
     // 仅图库区域按阅读方向包裹，顶栏/底栏保持正常排版
     return Directionality(
       textDirection: readingMode == 2 ? TextDirection.rtl : TextDirection.ltr,
-      child: ColoredBox(
-        color: c.comicReaderBackground,
-        child: content,
-      ),
+      child: ColoredBox(color: c.comicReaderBackground, child: content),
     );
   }
 
@@ -754,9 +751,7 @@ class _ComicViewPageState extends State<ComicViewPage> {
           children: [
             // 底层：漫画图片列表 / 横向翻页图库，始终占满整个屏幕高度
             if (isPaged)
-              Positioned.fill(
-                child: _buildPagedGallery(context, readingMode),
-              )
+              Positioned.fill(child: _buildPagedGallery(context, readingMode))
             else
               NotificationListener<ScrollUpdateNotification>(
                 // 真正滚动时自动隐藏 AppBar（点击不触发 ScrollUpdate，不影响切换）
@@ -792,24 +787,26 @@ class _ComicViewPageState extends State<ComicViewPage> {
                               // 优先使用文件头纠正后的尺寸，否则用导入时存储的尺寸，
                               // 保证图片加载前后列表项高度一致，消除滚动跳动
                               final corrected = _imageSizes[image.path];
-                              final height = corrected != null
+                              final rawHeight = corrected != null
                                   ? width * corrected.height / corrected.width
                                   : image.getDisplayHeight(width);
+                              final double dpr = MediaQuery.devicePixelRatioOf(
+                                context,
+                              );
+                              // 高度向上对齐到物理像素，并让图片填满每项盒子：
+                              // 消除小数高度/BoxFit.contain 留白导致的相邻图片细缝
+                              final double height =
+                                  (rawHeight * dpr).ceilToDouble() / dpr;
                               final Widget imageWidget = Image(
                                 // 按显示宽度 × 清晰度倍率解码位图，兼顾清晰度与内存
                                 image: ResizeImage.resizeIfNeeded(
-                                  (width *
-                                          MediaQuery.devicePixelRatioOf(
-                                            context,
-                                          ) *
-                                          decodeScale)
-                                      .round(),
+                                  (width * dpr * decodeScale).round(),
                                   null,
                                   FileImage(File(image.path)),
                                 ),
                                 width: width,
                                 height: height,
-                                fit: BoxFit.contain,
+                                fit: BoxFit.fill,
                                 filterQuality: filterQuality,
                                 gaplessPlayback: true,
                                 frameBuilder:

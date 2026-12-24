@@ -1,11 +1,13 @@
 ﻿import 'package:flutter/material.dart';
 import '../../core/utils/comic_manager.dart';
+import '../../core/utils/transfer_manager.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/themes/theme_controller.dart';
 import 'preferences_page.dart';
 import 'settings_page.dart';
 import '../widgets/import_file_action.dart';
 import '../widgets/pressable.dart';
+import '../widgets/transfer_progress_dialog.dart';
 
 class ProfilePage extends StatefulWidget {
   /// 页面滚动方向回调（正=向下滚，负=向上滚），MainScreen 据此隐藏/显示底部导航栏
@@ -20,11 +22,17 @@ class ProfilePage extends StatefulWidget {
 class _ProfilePageState extends State<ProfilePage> {
   final ComicManager comicManager = ComicManager();
   final ThemeController _themeController = ThemeController();
+  final TransferManager _transferManager = TransferManager.instance;
   bool _isImporting = false;
+
+  bool get _isImportingNow =>
+      _isImporting || comicManager.isImporting || _transferManager.isActive;
 
   @override
   void initState() {
     super.initState();
+    _isImporting = _isImportingNow;
+    _transferManager.addListener(_onTransferChanged);
     // 监听全局主题变化，切换主题时立即刷新
     _themeController.addListener(_onThemeChanged);
   }
@@ -34,12 +42,16 @@ class _ProfilePageState extends State<ProfilePage> {
     setState(() {});
   }
 
-  /// 批量导入：选择多个 ZIP/EPUB/PDF 文件，按类型逐个导入
+  void _onTransferChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  /// 批量导入：选择多个 ZIP/CBZ/EPUB/PDF/TXT 文件，按类型逐个导入
   Future<void> _importFiles() async {
-    if (_isImporting || comicManager.isImporting) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('正在导入中，请稍候...')));
+    // 后台导入进行中：再次点击打开传输进度，方便随时查看/继续导入
+    if (_isImportingNow) {
+      showTransferProgressDialog(context);
       return;
     }
 
@@ -64,6 +76,7 @@ class _ProfilePageState extends State<ProfilePage> {
 
   @override
   void dispose() {
+    _transferManager.removeListener(_onTransferChanged);
     _themeController.removeListener(_onThemeChanged);
     super.dispose();
   }
@@ -119,9 +132,9 @@ class _ProfilePageState extends State<ProfilePage> {
                     _buildMenuItem(
                       icon: Icons.file_download,
                       title: '导入文件',
-                      subtitle: '支持 PDF / ZIP 漫画 / EPUB 电子书 / TXT，可批量导入',
+                      subtitle: '支持 PDF / ZIP / CBZ / EPUB / TXT，可批量导入，支持后台运行',
                       onTap: _importFiles,
-                      isLoading: _isImporting,
+                      isLoading: _isImportingNow,
                     ),
                   ],
                 ),
@@ -158,7 +171,8 @@ class _ProfilePageState extends State<ProfilePage> {
   }) {
     final c = _themeController.colors;
     return Pressable(
-      onTap: isLoading ? null : onTap,
+      // 导入中仍可点击（打开后台传输进度），不置灰回调
+      onTap: onTap,
       pressedScale: 0.99,
       child: Container(
         padding: const EdgeInsets.all(16),
