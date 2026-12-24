@@ -2,12 +2,14 @@
 import 'dart:math';
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:photo_view/photo_view_gallery.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import '../../core/utils/reader_scroll_physics.dart';
 import '../../core/utils/comic_manager.dart';
 import '../../core/utils/app_config.dart';
+import '../../core/utils/comic_image_filter.dart';
 import '../../core/utils/image_dimension_reader.dart';
 import '../../core/utils/bookmark_manager.dart';
 import '../../core/themes/theme_controller.dart';
@@ -206,6 +208,9 @@ class _ComicViewPageState extends State<ComicViewPage> {
     );
     if (newChapterIndex != _currentChapterIndex ||
         newImagePosition != _currentImagePosition) {
+      if (newChapterIndex != _currentChapterIndex) {
+        HapticFeedback.selectionClick();
+      }
       setState(() {
         _currentChapterIndex = newChapterIndex;
         _currentImagePosition = newImagePosition;
@@ -249,6 +254,9 @@ class _ComicViewPageState extends State<ComicViewPage> {
 
       if (newChapterIndex != _currentChapterIndex ||
           newImagePosition != _currentImagePosition) {
+        if (newChapterIndex != _currentChapterIndex) {
+          HapticFeedback.selectionClick();
+        }
         setState(() {
           _currentChapterIndex = newChapterIndex;
           _currentImagePosition = newImagePosition;
@@ -279,6 +287,55 @@ class _ComicViewPageState extends State<ComicViewPage> {
       return widget.comic!.chapters[_currentChapterIndex].images.length;
     }
     return 0;
+  }
+
+  /// 漫画解码清晰度倍率：标准 1.0x / 高清 1.5x / 超清 2.0x
+  double _comicDecodeScale() {
+    switch (AppConfig().comicDecodeQuality) {
+      case 1:
+        return 1.5;
+      case 2:
+        return 2.0;
+      default:
+        return 1.0;
+    }
+  }
+
+  /// 图片缩放滤镜质量：0=medium 1=high
+  FilterQuality _comicImageFilterQuality() {
+    return AppConfig().comicFilterQuality == 1
+        ? FilterQuality.high
+        : FilterQuality.medium;
+  }
+
+  /// 构建当前漫画色彩增强滤镜（默认参数返回 null）
+  ColorFilter? _buildComicColorFilter() {
+    final config = AppConfig();
+    return ComicImageFilter.build(
+      brightness: config.comicBrightness,
+      contrast: config.comicContrast,
+      saturation: config.comicSaturation,
+      grayscale: config.comicGrayscale,
+      invert: config.comicInvert,
+    );
+  }
+
+  /// 底栏中间文本：章节名 + 当前图片进度
+  String _buildBottomBarCenterText() {
+    final comic = widget.comic;
+    if (comic == null ||
+        _currentChapterIndex < 0 ||
+        _currentChapterIndex >= comic.chapters.length) {
+      return '';
+    }
+    final chapter = comic.chapters[_currentChapterIndex];
+    final title = (chapter.title != null && chapter.title!.isNotEmpty)
+        ? chapter.title!
+        : '第 ${_currentChapterIndex + 1} 章 / ${comic.chapters.length} 章';
+    final totalImages = chapter.images.length;
+    if (totalImages <= 0) return title;
+    final position = (_currentImagePosition + 1).clamp(1, totalImages);
+    return '$title · $position/$totalImages';
   }
 
   Future<void> _addManualBookmark() async {
@@ -557,20 +614,14 @@ class _ComicViewPageState extends State<ComicViewPage> {
                       ),
                     ),
                   ),
-                  Text(
-                    // 章节名优先用文件夹名（导入时写入 title），回退「第 N 章」
-                    (widget.comic!.chapters[_currentChapterIndex].title !=
-                                null &&
-                            widget
-                                .comic!
-                                .chapters[_currentChapterIndex]
-                                .title!
-                                .isNotEmpty)
-                        ? widget.comic!.chapters[_currentChapterIndex].title!
-                        : '第 ${_currentChapterIndex + 1} 章 / ${widget.comic!.chapters.length} 章',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 13, color: c.secondaryText),
+                  Flexible(
+                    child: Text(
+                      _buildBottomBarCenterText(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 13, color: c.secondaryText),
+                    ),
                   ),
                   Expanded(
                     child: TextButton.icon(
@@ -603,28 +654,30 @@ class _ComicViewPageState extends State<ComicViewPage> {
   /// 横向翻页（可缩放）图库：支持左翻/右翻，双击或双指缩放
   Widget _buildPagedGallery(BuildContext context, int readingMode) {
     final c = _themeController.colors;
+    final double decodeScale = _comicDecodeScale();
+    // 翻页模式需要放大查看，至少保持 2x 解码；选择超清时提升到 2x/2.0x
     final int decodeWidth =
         (MediaQuery.sizeOf(context).width *
                 MediaQuery.devicePixelRatioOf(context) *
-                2)
+                max(2.0, decodeScale))
             .round();
+    final FilterQuality filterQuality = _comicImageFilterQuality();
+    final ColorFilter? colorFilter = _buildComicColorFilter();
     final gallery = PhotoViewGallery.builder(
       itemCount: _allImages.length,
       pageController: _pageController,
       onPageChanged: _onPagedPageChanged,
       scrollPhysics: const BouncingScrollPhysics(),
-      backgroundDecoration: BoxDecoration(color: c.comicReaderBackground),
-      loadingBuilder: (context, event) => Container(
-        color: c.comicReaderBackground,
-        child: Center(
-          child: SizedBox(
-            width: 24,
-            height: 24,
-            child: CircularProgressIndicator(
-              strokeWidth: 3,
-              color: c.accent,
-              backgroundColor: c.divider,
-            ),
+      // 背景由外层未加滤镜的 ColoredBox 绘制，避免背景色被反色/灰度影响
+      backgroundDecoration: const BoxDecoration(color: Colors.transparent),
+      loadingBuilder: (context, event) => Center(
+        child: SizedBox(
+          width: 24,
+          height: 24,
+          child: CircularProgressIndicator(
+            strokeWidth: 3,
+            color: c.accent,
+            backgroundColor: c.divider,
           ),
         ),
       ),
@@ -639,7 +692,7 @@ class _ComicViewPageState extends State<ComicViewPage> {
           minScale: PhotoViewComputedScale.contained,
           maxScale: PhotoViewComputedScale.covered * 3,
           initialScale: PhotoViewComputedScale.contained,
-          filterQuality: FilterQuality.medium,
+          filterQuality: filterQuality,
           onTapUp: (context, details, controllerValue) {
             if (!mounted) return;
             setState(() {
@@ -647,24 +700,30 @@ class _ComicViewPageState extends State<ComicViewPage> {
             });
           },
           errorBuilder: (context, error, stackTrace) {
-            return Container(
-              color: c.comicReaderBackground,
-              child: Center(
-                child: Icon(
-                  Icons.broken_image_outlined,
-                  size: 40,
-                  color: c.divider,
-                ),
+            return Center(
+              child: Icon(
+                Icons.broken_image_outlined,
+                size: 40,
+                color: c.divider,
               ),
             );
           },
         );
       },
     );
+    // 色彩滤镜包裹整个图库以保留 PhotoView 的缩放/双击/点击手势与错误处理；
+    // photo_view 0.15 的 customChild 不支持 errorBuilder 且会改变缩放路径，
+    // 外层 ColoredBox 保证漫画背景色不受滤镜影响。
+    final Widget content = colorFilter != null
+        ? ColorFiltered(colorFilter: colorFilter, child: gallery)
+        : gallery;
     // 仅图库区域按阅读方向包裹，顶栏/底栏保持正常排版
     return Directionality(
       textDirection: readingMode == 2 ? TextDirection.rtl : TextDirection.ltr,
-      child: gallery,
+      child: ColoredBox(
+        color: c.comicReaderBackground,
+        child: content,
+      ),
     );
   }
 
@@ -679,6 +738,9 @@ class _ComicViewPageState extends State<ComicViewPage> {
 
     final int readingMode = AppConfig().comicReadingMode;
     final bool isPaged = readingMode == 1 || readingMode == 2;
+    final double decodeScale = _comicDecodeScale();
+    final FilterQuality filterQuality = _comicImageFilterQuality();
+    final ColorFilter? colorFilter = _buildComicColorFilter();
 
     return PopScope(
       canPop: true,
@@ -733,63 +795,70 @@ class _ComicViewPageState extends State<ComicViewPage> {
                               final height = corrected != null
                                   ? width * corrected.height / corrected.width
                                   : image.getDisplayHeight(width);
+                              final Widget imageWidget = Image(
+                                // 按显示宽度 × 清晰度倍率解码位图，兼顾清晰度与内存
+                                image: ResizeImage.resizeIfNeeded(
+                                  (width *
+                                          MediaQuery.devicePixelRatioOf(
+                                            context,
+                                          ) *
+                                          decodeScale)
+                                      .round(),
+                                  null,
+                                  FileImage(File(image.path)),
+                                ),
+                                width: width,
+                                height: height,
+                                fit: BoxFit.contain,
+                                filterQuality: filterQuality,
+                                gaplessPlayback: true,
+                                frameBuilder:
+                                    (
+                                      context,
+                                      child,
+                                      frame,
+                                      wasSynchronouslyLoaded,
+                                    ) {
+                                      if (frame != null) {
+                                        return child;
+                                      }
+                                      return Container(
+                                        color: c.comicReaderBackground,
+                                        child: Center(
+                                          child: SizedBox(
+                                            width: 24,
+                                            height: 24,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 3,
+                                              color: c.accent,
+                                              backgroundColor: c.divider,
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                errorBuilder: (context, error, stackTrace) {
+                                  return Container(
+                                    color: c.comicReaderBackground,
+                                    child: Center(
+                                      child: Icon(
+                                        Icons.broken_image_outlined,
+                                        size: 40,
+                                        color: c.divider,
+                                      ),
+                                    ),
+                                  );
+                                },
+                              );
                               return SizedBox(
                                 width: width,
                                 height: height,
-                                child: Image(
-                                  // 按显示宽度解码位图，显著降低大图内存占用
-                                  image: ResizeImage.resizeIfNeeded(
-                                    (width *
-                                            MediaQuery.devicePixelRatioOf(
-                                              context,
-                                            ))
-                                        .round(),
-                                    null,
-                                    FileImage(File(image.path)),
-                                  ),
-                                  width: width,
-                                  height: height,
-                                  fit: BoxFit.contain,
-                                  filterQuality: FilterQuality.medium,
-                                  gaplessPlayback: true,
-                                  frameBuilder:
-                                      (
-                                        context,
-                                        child,
-                                        frame,
-                                        wasSynchronouslyLoaded,
-                                      ) {
-                                        if (frame != null) {
-                                          return child;
-                                        }
-                                        return Container(
-                                          color: c.comicReaderBackground,
-                                          child: Center(
-                                            child: SizedBox(
-                                              width: 24,
-                                              height: 24,
-                                              child: CircularProgressIndicator(
-                                                strokeWidth: 3,
-                                                color: c.accent,
-                                                backgroundColor: c.divider,
-                                              ),
-                                            ),
-                                          ),
-                                        );
-                                      },
-                                  errorBuilder: (context, error, stackTrace) {
-                                    return Container(
-                                      color: c.comicReaderBackground,
-                                      child: Center(
-                                        child: Icon(
-                                          Icons.broken_image_outlined,
-                                          size: 40,
-                                          color: c.divider,
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                ),
+                                child: colorFilter != null
+                                    ? ColorFiltered(
+                                        colorFilter: colorFilter,
+                                        child: imageWidget,
+                                      )
+                                    : imageWidget,
                               );
                             },
                           ),

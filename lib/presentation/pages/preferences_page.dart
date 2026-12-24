@@ -2,6 +2,7 @@
 import '../../core/themes/theme_controller.dart';
 import '../../core/themes/app_colors.dart';
 import '../widgets/font_settings_dialog.dart';
+import '../widgets/pressable.dart';
 import 'reading_preferences_page.dart';
 import 'txt_settings_page.dart';
 import 'gesture_settings_page.dart';
@@ -46,8 +47,9 @@ class _PreferencesPageState extends State<PreferencesPage> {
     required VoidCallback onTap,
   }) {
     final c = _themeController.colors;
-    return GestureDetector(
+    return Pressable(
       onTap: onTap,
+      pressedScale: 0.99,
       child: Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
@@ -151,7 +153,7 @@ class _PreferencesPageState extends State<PreferencesPage> {
                   _buildMenuItem(
                     icon: Icons.swipe,
                     title: '手势灵敏度',
-                    subtitle: '切章速度 / 导航切换 / 负一页',
+                    subtitle: '切章速度 / 导航切换 / 阅读滚动',
                     onTap: () {
                       Navigator.push(
                         context,

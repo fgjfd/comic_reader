@@ -5,6 +5,7 @@ import '../../core/utils/comic_manager.dart';
 import '../../core/utils/app_config.dart';
 import '../../core/utils/transfer_manager.dart';
 import '../../core/themes/theme_controller.dart';
+import '../widgets/pressable.dart';
 import '../widgets/update_dialog.dart';
 import 'comic_manage_page.dart';
 
@@ -28,7 +29,7 @@ int _importThreads = 2;
 String _appVersion = '';
 bool _checkingUpdate = false;
 
-String get _displayVersion => _appVersion.isEmpty ? '1.2.0' : _appVersion;
+String get _displayVersion => _appVersion.isEmpty ? '1.2.1' : _appVersion;
 
 @override
 void initState() {
@@ -615,8 +616,9 @@ Future<void> _checkUpdate() async {
     required VoidCallback onTap,
   }) {
     final c = _themeController.colors;
-    return GestureDetector(
+    return Pressable(
       onTap: onTap,
+      pressedScale: 0.99,
       child: Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(

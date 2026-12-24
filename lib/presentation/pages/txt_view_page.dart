@@ -2,6 +2,7 @@
 import '../../core/utils/reader_scroll_physics.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../core/models/comic_model.dart';
 import '../../core/utils/comic_manager.dart';
 import '../../core/utils/app_config.dart';
@@ -279,6 +280,7 @@ class _TxtViewPageState extends State<TxtViewPage> {
     setState(() {
       _currentChapterIndex = index;
     });
+    HapticFeedback.selectionClick();
     _pendingPercent = -1;
     if (_scrollController.hasClients) {
       _jumpTo(0);

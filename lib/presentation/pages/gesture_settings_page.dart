@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import '../../core/utils/app_config.dart';
 import '../../core/themes/theme_controller.dart';
 
-/// 手势灵敏度页：切章速度 / 导航切换阻力 / 负一页触发区
+/// 手势灵敏度页：切章速度 / 导航切换阻力 / 阅读滚动手感
 class GestureSettingsPage extends StatefulWidget {
   const GestureSettingsPage({super.key});
 
@@ -16,24 +16,16 @@ class _GestureSettingsPageState extends State<GestureSettingsPage> {
 
   late double _swipeChapterVelocity;
   late double _pageSwitchResistance;
-  late double _panelTriggerZone;
-  late double _panelSnapOpenMs;
-  late double _panelSnapCloseMs;
   late double _scrollSpeedRatio;
   late double _scrollFlingMultiplier;
-  late double _panelSnapThreshold;
 
   @override
   void initState() {
     super.initState();
     _swipeChapterVelocity = _appConfig.swipeChapterVelocity;
     _pageSwitchResistance = _appConfig.pageSwitchResistance;
-    _panelTriggerZone = _appConfig.panelTriggerZone;
-    _panelSnapOpenMs = _appConfig.panelSnapOpenMs;
-    _panelSnapCloseMs = _appConfig.panelSnapCloseMs;
     _scrollSpeedRatio = _appConfig.scrollSpeedRatio;
     _scrollFlingMultiplier = _appConfig.scrollFlingMultiplier;
-    _panelSnapThreshold = _appConfig.panelSnapThreshold;
   }
 
   Widget _buildSlider({
@@ -127,62 +119,6 @@ class _GestureSettingsPageState extends State<GestureSettingsPage> {
                       onChanged: (v) {
                         setState(() => _pageSwitchResistance = v);
                         _appConfig.setPageSwitchResistance(v);
-                      },
-                    ),
-                    const Divider(height: 28),
-                    _buildSlider(
-                      title: '负一页',
-                      subtitle: '负一页右滑触发区占屏宽比例。越大越容易拉出',
-                      value: _panelTriggerZone,
-                      min: 0.2,
-                      max: 1.0,
-                      divisions: 8,
-                      label: '${(_panelTriggerZone * 100).round()}%',
-                      onChanged: (v) {
-                        setState(() => _panelTriggerZone = v);
-                        _appConfig.setPanelTriggerZone(v);
-                      },
-                    ),
-                    const Divider(height: 28),
-                    _buildSlider(
-                      title: '拉出回弹',
-                      subtitle: '负一页拉出后松手吸附到位的动画时长（毫秒）',
-                      value: _panelSnapOpenMs,
-                      min: 80,
-                      max: 500,
-                      divisions: 21,
-                      label: '${_panelSnapOpenMs.round()}ms',
-                      onChanged: (v) {
-                        setState(() => _panelSnapOpenMs = v);
-                        _appConfig.setPanelSnapOpenMs(v);
-                      },
-                    ),
-                    const Divider(height: 28),
-                    _buildSlider(
-                      title: '放回回弹',
-                      subtitle: '负一页放回时收起的动画时长（毫秒）。越小越干脆',
-                      value: _panelSnapCloseMs,
-                      min: 80,
-                      max: 500,
-                      divisions: 21,
-                      label: '${_panelSnapCloseMs.round()}ms',
-                      onChanged: (v) {
-                        setState(() => _panelSnapCloseMs = v);
-                        _appConfig.setPanelSnapCloseMs(v);
-                      },
-                    ),
-                    const Divider(height: 28),
-                    _buildSlider(
-                      title: '吸附阈值',
-                      subtitle: '拉出多少比例松手才算打开。越大越要拉到位，越小越容易打开',
-                      value: _panelSnapThreshold,
-                      min: 0.3,
-                      max: 0.7,
-                      divisions: 8,
-                      label: '${(_panelSnapThreshold * 100).round()}%',
-                      onChanged: (v) {
-                        setState(() => _panelSnapThreshold = v);
-                        _appConfig.setPanelSnapThreshold(v);
                       },
                     ),
                     const Divider(height: 28),

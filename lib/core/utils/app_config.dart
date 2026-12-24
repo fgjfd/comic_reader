@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -63,6 +63,72 @@ class AppConfig {
     await saveNow();
   }
 
+  /// 漫画解码清晰度：0=标准(1.0x) 1=高清(1.5x) 2=超清(2.0x)
+  int _comicDecodeQuality = 0;
+  int get comicDecodeQuality => _comicDecodeQuality;
+  Future<void> setComicDecodeQuality(int v) async {
+    _comicDecodeQuality = v.clamp(0, 2);
+    await saveNow();
+  }
+
+  /// 漫画图片缩放滤镜质量：0=medium 1=high
+  int _comicFilterQuality = 0;
+  int get comicFilterQuality => _comicFilterQuality;
+  Future<void> setComicFilterQuality(int v) async {
+    _comicFilterQuality = v.clamp(0, 1);
+    await saveNow();
+  }
+
+  /// 漫画图片亮度偏移（-0.5 ~ 0.5，0 = 原始）
+  double _comicBrightness = 0.0;
+  double get comicBrightness => _comicBrightness;
+  Future<void> setComicBrightness(double v) async {
+    _comicBrightness = _finiteOr(v, 0.0).clamp(-0.5, 0.5);
+    saveDebounced();
+  }
+
+  /// 漫画图片对比度倍数（0.5 ~ 1.5，1 = 原始）
+  double _comicContrast = 1.0;
+  double get comicContrast => _comicContrast;
+  Future<void> setComicContrast(double v) async {
+    _comicContrast = _finiteOr(v, 1.0).clamp(0.5, 1.5);
+    saveDebounced();
+  }
+
+  /// 漫画图片饱和度倍数（0.0 ~ 2.0，1 = 原始）
+  double _comicSaturation = 1.0;
+  double get comicSaturation => _comicSaturation;
+  Future<void> setComicSaturation(double v) async {
+    _comicSaturation = _finiteOr(v, 1.0).clamp(0.0, 2.0);
+    saveDebounced();
+  }
+
+  /// 漫画图片黑白（灰度）
+  bool _comicGrayscale = false;
+  bool get comicGrayscale => _comicGrayscale;
+  Future<void> setComicGrayscale(bool v) async {
+    _comicGrayscale = v;
+    await saveNow();
+  }
+
+  /// 漫画图片反色（负片/夜间）
+  bool _comicInvert = false;
+  bool get comicInvert => _comicInvert;
+  Future<void> setComicInvert(bool v) async {
+    _comicInvert = v;
+    await saveNow();
+  }
+
+  /// 重置漫画增强参数（保留解码清晰度与滤镜质量）
+  Future<void> resetComicEnhancements() async {
+    _comicBrightness = 0.0;
+    _comicContrast = 1.0;
+    _comicSaturation = 1.0;
+    _comicGrayscale = false;
+    _comicInvert = false;
+    await saveNow();
+  }
+
   /// PDF 翻页模式：0=滑动连续滚动 1=点击翻页（保留上一章/下一章按钮）
   int _pdfPageMode = 0;
   int get pdfPageMode => _pdfPageMode;
@@ -95,8 +161,6 @@ class AppConfig {
     await saveNow();
   }
 
-
-
   /// 阅读切换模式：屏幕内左滑上一章、右滑下一章（所有有章节的格式适用）
   bool _swipeChapterSwitch = true;
   bool get swipeChapterSwitch => _swipeChapterSwitch;
@@ -114,38 +178,6 @@ class AppConfig {
   double get pageSwitchResistance => _pageSwitchResistance;
   Future<void> setPageSwitchResistance(double v) async {
     _pageSwitchResistance = v;
-    await saveNow();
-  }
-
-  /// 负一页触发区域占屏宽比例（0.2~1.0，默认 0.4；越大左滑越容易触发）
-  double _panelTriggerZone = 0.4;
-  double get panelTriggerZone => _panelTriggerZone;
-  Future<void> setPanelTriggerZone(double v) async {
-    _panelTriggerZone = v;
-    await saveNow();
-  }
-
-  /// 负一页拉出回弹动画时长（毫秒，默认 220）
-  double _panelSnapOpenMs = 220;
-  double get panelSnapOpenMs => _panelSnapOpenMs;
-  Future<void> setPanelSnapOpenMs(double v) async {
-    _panelSnapOpenMs = v;
-    await saveNow();
-  }
-
-  /// 负一页放回回弹动画时长（毫秒，默认 220）
-  double _panelSnapCloseMs = 220;
-  double get panelSnapCloseMs => _panelSnapCloseMs;
-  Future<void> setPanelSnapCloseMs(double v) async {
-    _panelSnapCloseMs = v;
-    await saveNow();
-  }
-
-  /// 负一页吸附阈值（0.3~0.7，默认 0.5；拉出超过该比例松手 → 完全打开）
-  double _panelSnapThreshold = 0.5;
-  double get panelSnapThreshold => _panelSnapThreshold;
-  Future<void> setPanelSnapThreshold(double v) async {
-    _panelSnapThreshold = v;
     await saveNow();
   }
 
@@ -216,6 +248,39 @@ class AppConfig {
     return old.clamp(0, 3);
   }
 
+  /// 读取整数配置并限制范围，类型非法时回退默认值
+  static int _readIntInRange(
+    dynamic value,
+    int fallback,
+    int min,
+    int max,
+  ) {
+    if (value is num) {
+      return value.toInt().clamp(min, max);
+    }
+    return fallback;
+  }
+
+  /// 读取浮点配置并限制范围，类型非法/非有限数时回退默认值
+  static double _readDoubleInRange(
+    dynamic value,
+    double fallback,
+    double min,
+    double max,
+  ) {
+    if (value is num) {
+      final v = value.toDouble();
+      if (v.isNaN || v.isInfinite) return fallback;
+      return v.clamp(min, max);
+    }
+    return fallback;
+  }
+
+  /// 规范化 setter 传入的浮点数，非有限数回退默认值
+  static double _finiteOr(double value, double fallback) {
+    return value.isNaN || value.isInfinite ? fallback : value;
+  }
+
   Future<void> load() async {
     try {
       final file = await _getConfigFile();
@@ -248,6 +313,42 @@ class AppConfig {
                 rawComicReadingMode <= 2
             ? rawComicReadingMode
             : 0;
+        _comicDecodeQuality = _readIntInRange(
+          json['comicDecodeQuality'],
+          0,
+          0,
+          2,
+        );
+        _comicFilterQuality = _readIntInRange(
+          json['comicFilterQuality'],
+          0,
+          0,
+          1,
+        );
+        _comicBrightness = _readDoubleInRange(
+          json['comicBrightness'],
+          0.0,
+          -0.5,
+          0.5,
+        );
+        _comicContrast = _readDoubleInRange(
+          json['comicContrast'],
+          1.0,
+          0.5,
+          1.5,
+        );
+        _comicSaturation = _readDoubleInRange(
+          json['comicSaturation'],
+          1.0,
+          0.0,
+          2.0,
+        );
+        _comicGrayscale = json['comicGrayscale'] is bool
+            ? json['comicGrayscale'] as bool
+            : false;
+        _comicInvert = json['comicInvert'] is bool
+            ? json['comicInvert'] as bool
+            : false;
         _pdfPageMode = (json['pdfPageMode'] as num?)?.toInt() ?? 0;
         _pdfOversample = (json['pdfOversample'] as num?)?.toDouble() ?? 1.0;
         _pdfTileHeight = (json['pdfTileHeight'] as num?)?.toInt() ?? 4096;
@@ -255,19 +356,12 @@ class AppConfig {
         _pdfRenderConcurrency =
             (json['pdfRenderConcurrency'] as num?)?.toInt() ?? 2;
         _importConcurrency = (json['importConcurrency'] as num?)?.toInt() ?? 2;
-    _importThreads = (json['importThreads'] as int?) ?? _importConcurrency;
+        _importThreads = (json['importThreads'] as int?) ?? _importConcurrency;
         _swipeChapterSwitch = json['swipeChapterSwitch'] ?? true;
         _swipeChapterVelocity =
             (json['swipeChapterVelocity'] as num?)?.toDouble() ?? 200;
         _pageSwitchResistance =
             (json['pageSwitchResistance'] as num?)?.toDouble() ?? 0.15;
-        _panelTriggerZone =
-            (json['panelTriggerZone'] as num?)?.toDouble() ?? 0.4;
-        _panelSnapOpenMs = (json['panelSnapOpenMs'] as num?)?.toDouble() ?? 220;
-        _panelSnapCloseMs =
-            (json['panelSnapCloseMs'] as num?)?.toDouble() ?? 220;
-        _panelSnapThreshold =
-            (json['panelSnapThreshold'] as num?)?.toDouble() ?? 0.5;
         _scrollSpeedRatio =
             (json['scrollSpeedRatio'] as num?)?.toDouble() ?? 1.0;
         _scrollFlingMultiplier =
@@ -450,20 +544,23 @@ class AppConfig {
         'epubPrefetchChapters': _epubPrefetchChapters,
         'homeGridSize': _homeGridSize,
         'comicReadingMode': _comicReadingMode,
+        'comicDecodeQuality': _comicDecodeQuality,
+        'comicFilterQuality': _comicFilterQuality,
+        'comicBrightness': _comicBrightness,
+        'comicContrast': _comicContrast,
+        'comicSaturation': _comicSaturation,
+        'comicGrayscale': _comicGrayscale,
+        'comicInvert': _comicInvert,
         'pdfPageMode': _pdfPageMode,
         'pdfOversample': _pdfOversample,
         'pdfTileHeight': _pdfTileHeight,
         'pdfPreviewWidth': _pdfPreviewWidth,
         'pdfRenderConcurrency': _pdfRenderConcurrency,
         'importConcurrency': _importConcurrency,
-      'importThreads': _importThreads,
+        'importThreads': _importThreads,
         'swipeChapterSwitch': _swipeChapterSwitch,
         'swipeChapterVelocity': _swipeChapterVelocity,
         'pageSwitchResistance': _pageSwitchResistance,
-        'panelTriggerZone': _panelTriggerZone,
-        'panelSnapOpenMs': _panelSnapOpenMs,
-        'panelSnapCloseMs': _panelSnapCloseMs,
-        'panelSnapThreshold': _panelSnapThreshold,
         'scrollSpeedRatio': _scrollSpeedRatio,
         'scrollFlingMultiplier': _scrollFlingMultiplier,
         'scrollFriction': _scrollFriction,

@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../core/models/comic_model.dart';
 import '../../core/utils/comic_manager.dart';
@@ -11,6 +10,7 @@ import '../../core/themes/app_colors.dart';
 import 'comic_detail_page.dart';
 import 'epub_detail_page.dart';
 import 'pdf_detail_page.dart';
+import '../widgets/pressable.dart';
 
 /// 历史页：最近阅读记录
 ///
@@ -108,7 +108,7 @@ class _HistoryPageState extends State<HistoryPage> {
   // ---------------- 长按菜单：改名 / 改封面 / 删除 ----------------
 
   Future<void> _showComicActions(Comic comic) async {
-    HapticFeedback.mediumImpact();
+    // 长按触觉反馈由 Pressable 触发，此处不再重复触发
     final c = _themeController.colors;
     final action = await showModalBottomSheet<String>(
       context: context,
@@ -380,9 +380,10 @@ class _HistoryPageState extends State<HistoryPage> {
   Widget _buildHistoryTile(Comic comic, AppColorScheme c) {
     final lastRead = _lastReadMap[comic.name];
     final finished = _isFinished(comic);
-    return InkWell(
+    return Pressable(
       onTap: () => _openComic(comic),
       onLongPress: () => _showComicActions(comic),
+      pressedScale: 0.98,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         child: Row(

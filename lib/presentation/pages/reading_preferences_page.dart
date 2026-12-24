@@ -16,6 +16,13 @@ class _ReadingPreferencesPageState extends State<ReadingPreferencesPage> {
 
   late bool _swipeChapterSwitch;
   late int _comicReadingMode;
+  late int _comicDecodeQuality;
+  late int _comicFilterQuality;
+  late double _comicBrightness;
+  late double _comicContrast;
+  late double _comicSaturation;
+  late bool _comicGrayscale;
+  late bool _comicInvert;
   late int _pdfPageMode;
   late double _pdfOversample;
   late int _pdfTileHeight;
@@ -27,11 +34,64 @@ class _ReadingPreferencesPageState extends State<ReadingPreferencesPage> {
     super.initState();
     _swipeChapterSwitch = _appConfig.swipeChapterSwitch;
     _comicReadingMode = _appConfig.comicReadingMode;
+    _comicDecodeQuality = _appConfig.comicDecodeQuality;
+    _comicFilterQuality = _appConfig.comicFilterQuality;
+    _comicBrightness = _appConfig.comicBrightness;
+    _comicContrast = _appConfig.comicContrast;
+    _comicSaturation = _appConfig.comicSaturation;
+    _comicGrayscale = _appConfig.comicGrayscale;
+    _comicInvert = _appConfig.comicInvert;
     _pdfPageMode = _appConfig.pdfPageMode;
     _pdfOversample = _appConfig.pdfOversample;
     _pdfTileHeight = _appConfig.pdfTileHeight;
     _pdfPreviewWidth = _appConfig.pdfPreviewWidth;
     _pdfRenderConcurrency = _appConfig.pdfRenderConcurrency;
+  }
+
+  String _brightnessLabel(double value) {
+    final percent = (value * 100).round();
+    return percent > 0 ? '+$percent%' : '$percent%';
+  }
+
+  String _percentLabel(double value) => '${(value * 100).round()}%';
+
+  Widget _buildComicSlider({
+    required String label,
+    required double value,
+    required double min,
+    required double max,
+    required int divisions,
+    required String display,
+    required ValueChanged<double> onChanged,
+  }) {
+    final c = _themeController.colors;
+    return Row(
+      children: [
+        SizedBox(
+          width: 48,
+          child: Text(label, style: TextStyle(color: c.primaryText)),
+        ),
+        Expanded(
+          child: Slider(
+            value: value.clamp(min, max),
+            min: min,
+            max: max,
+            divisions: divisions,
+            label: display,
+            activeColor: c.accent,
+            onChanged: onChanged,
+          ),
+        ),
+        SizedBox(
+          width: 52,
+          child: Text(
+            display,
+            textAlign: TextAlign.end,
+            style: TextStyle(color: c.secondaryText),
+          ),
+        ),
+      ],
+    );
   }
 
   @override
@@ -138,6 +198,238 @@ class _ReadingPreferencesPageState extends State<ReadingPreferencesPage> {
                           value: 2,
                         ),
                       ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            // 漫画画质与增强
+            Container(
+              color: c.cardBackground,
+              margin: const EdgeInsets.only(bottom: 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+                    child: Text(
+                      '漫画画质与增强',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: c.primaryText,
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    child: Text(
+                      '解码清晰度',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                        color: c.primaryText,
+                      ),
+                    ),
+                  ),
+                  RadioGroup<int>(
+                    groupValue: _comicDecodeQuality,
+                    onChanged: (value) async {
+                      setState(() {
+                        _comicDecodeQuality = value!;
+                      });
+                      await _appConfig.setComicDecodeQuality(value!);
+                    },
+                    child: Column(
+                      children: [
+                        RadioListTile<int>(
+                          title: Text(
+                            '标准(1x)',
+                            style: TextStyle(color: c.primaryText),
+                          ),
+                          subtitle: Text(
+                            '默认，省内存',
+                            style: TextStyle(color: c.secondaryText),
+                          ),
+                          value: 0,
+                        ),
+                        RadioListTile<int>(
+                          title: Text(
+                            '高清(1.5x)',
+                            style: TextStyle(color: c.primaryText),
+                          ),
+                          subtitle: Text(
+                            '细节更清晰，内存占用更高',
+                            style: TextStyle(color: c.secondaryText),
+                          ),
+                          value: 1,
+                        ),
+                        RadioListTile<int>(
+                          title: Text(
+                            '超清(2x)',
+                            style: TextStyle(color: c.primaryText),
+                          ),
+                          subtitle: Text(
+                            '最大清晰度，占内存最高（建议大内存设备）',
+                            style: TextStyle(color: c.secondaryText),
+                          ),
+                          value: 2,
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                    child: Text(
+                      '滤镜质量',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                        color: c.primaryText,
+                      ),
+                    ),
+                  ),
+                  RadioGroup<int>(
+                    groupValue: _comicFilterQuality,
+                    onChanged: (value) async {
+                      setState(() {
+                        _comicFilterQuality = value!;
+                      });
+                      await _appConfig.setComicFilterQuality(value!);
+                    },
+                    child: Column(
+                      children: [
+                        RadioListTile<int>(
+                          title: Text(
+                            '中等（流畅，默认）',
+                            style: TextStyle(color: c.primaryText),
+                          ),
+                          value: 0,
+                        ),
+                        RadioListTile<int>(
+                          title: Text(
+                            '高（更细腻，略耗性能）',
+                            style: TextStyle(color: c.primaryText),
+                          ),
+                          value: 1,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 16),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Column(
+                      children: [
+                        _buildComicSlider(
+                          label: '亮度',
+                          value: _comicBrightness,
+                          min: -0.5,
+                          max: 0.5,
+                          divisions: 20,
+                          display: _brightnessLabel(_comicBrightness),
+                          onChanged: (v) {
+                            setState(() {
+                              _comicBrightness = v;
+                            });
+                            _appConfig.setComicBrightness(v);
+                          },
+                        ),
+                        _buildComicSlider(
+                          label: '对比度',
+                          value: _comicContrast,
+                          min: 0.5,
+                          max: 1.5,
+                          divisions: 20,
+                          display: _percentLabel(_comicContrast),
+                          onChanged: (v) {
+                            setState(() {
+                              _comicContrast = v;
+                            });
+                            _appConfig.setComicContrast(v);
+                          },
+                        ),
+                        _buildComicSlider(
+                          label: '饱和度',
+                          value: _comicSaturation,
+                          min: 0.0,
+                          max: 2.0,
+                          divisions: 20,
+                          display: _percentLabel(_comicSaturation),
+                          onChanged: (v) {
+                            setState(() {
+                              _comicSaturation = v;
+                            });
+                            _appConfig.setComicSaturation(v);
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 8),
+                  SwitchListTile(
+                    title: Text(
+                      '黑白（灰度）',
+                      style: TextStyle(fontSize: 15, color: c.primaryText),
+                    ),
+                    subtitle: Text(
+                      '去除彩色，转为灰度画面',
+                      style: TextStyle(color: c.secondaryText),
+                    ),
+                    value: _comicGrayscale,
+                    activeThumbColor: c.accent,
+                    onChanged: (value) async {
+                      setState(() {
+                        _comicGrayscale = value;
+                      });
+                      await _appConfig.setComicGrayscale(value);
+                    },
+                  ),
+                  SwitchListTile(
+                    title: Text(
+                      '反色（负片/夜间）',
+                      style: TextStyle(fontSize: 15, color: c.primaryText),
+                    ),
+                    subtitle: Text(
+                      '颜色反转，夜间阅读更柔和',
+                      style: TextStyle(color: c.secondaryText),
+                    ),
+                    value: _comicInvert,
+                    activeThumbColor: c.accent,
+                    onChanged: (value) async {
+                      setState(() {
+                        _comicInvert = value;
+                      });
+                      await _appConfig.setComicInvert(value);
+                    },
+                  ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: TextButton(
+                        onPressed: () async {
+                          setState(() {
+                            _comicBrightness = 0.0;
+                            _comicContrast = 1.0;
+                            _comicSaturation = 1.0;
+                            _comicGrayscale = false;
+                            _comicInvert = false;
+                          });
+                          await _appConfig.resetComicEnhancements();
+                        },
+                        child: Text(
+                          '重置增强参数',
+                          style: TextStyle(color: c.accent),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                    child: Text(
+                      '色彩调整与滤镜适用于图片漫画（含固定版式 EPUB 漫画）；\n解码清晰度与滤镜质量将在下次打开漫画阅读器时生效（重新进入阅读页即可）。',
+                      style: TextStyle(fontSize: 12, color: c.secondaryText),
                     ),
                   ),
                 ],

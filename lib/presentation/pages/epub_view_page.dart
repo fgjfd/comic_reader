@@ -1,6 +1,7 @@
 ﻿import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
 import '../../core/utils/reader_scroll_physics.dart';
 import '../../core/models/comic_model.dart';
@@ -388,6 +389,7 @@ class _EpubViewPageState extends State<EpubViewPage> {
     setState(() {
       _currentChapterIndex = index;
     });
+    HapticFeedback.selectionClick();
     if (_scrollController.hasClients) {
       _jumpTo(0);
     }

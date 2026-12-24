@@ -1,9 +1,11 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_skill/flutter_skill.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'core/services/update_service.dart';
+import 'core/themes/app_colors.dart';
 import 'core/themes/theme_controller.dart';
 import 'core/utils/app_config.dart';
 import 'core/utils/reading_duration.dart';
@@ -11,6 +13,7 @@ import 'presentation/pages/home_page.dart';
 import 'presentation/pages/history_page.dart';
 import 'presentation/pages/profile_page.dart';
 import 'presentation/widgets/font_settings_dialog.dart';
+import 'presentation/widgets/pressable.dart';
 import 'presentation/widgets/update_dialog.dart';
 
 /// 全局主题控制器单例
@@ -84,6 +87,24 @@ class _HighResistancePagePhysics extends PageScrollPhysics {
   }
 }
 
+/// 底部胶囊导航栏的单个目的地（图标 + 文字）
+class _NavDestination {
+  final IconData icon;
+  final String label;
+
+  const _NavDestination(this.icon, this.label);
+}
+
+const List<_NavDestination> _navDestinations = [
+  _NavDestination(Icons.home_rounded, '首页'),
+  _NavDestination(Icons.history_rounded, '历史'),
+  _NavDestination(Icons.person_rounded, '我的'),
+];
+
+/// 悬浮胶囊导航栏高度 / 底部外边距
+const double _navBarHeight = 64;
+const double _navBarBottomMargin = 12;
+
 class MainScreen extends StatefulWidget {
   /// 构造函数
   const MainScreen({super.key});
@@ -101,14 +122,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   /// 页面滑动控制器：支持左右滑动切换首页/历史/我的
   late final PageController _pageController = PageController();
 
-  /// 负一页是否打开（打开时强制隐藏底部导航栏）
-  bool _panelOpen = false;
-
   /// 页面下滚时隐藏导航栏（点击屏幕或上滚恢复）
   bool _navHidden = false;
 
-  /// 导航栏是否可见：负一页打开或页面下滚时隐藏
-  bool get _navVisible => !_panelOpen && !_navHidden;
+  /// 导航栏是否可见：页面下滚时隐藏
+  bool get _navVisible => !_navHidden;
 
   /// 滚动位移累计（滞回防抖）：向下累计 80px 隐藏、向上累计 40px 显示，
   /// 避免快速小幅度滑动或轻微抖动导致导航栏闪烁/回弹
@@ -154,23 +172,14 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   /// 点击屏幕任意处 → 显示导航栏（若被下滚隐藏）
   void _onTapToShow() {
-    if (_navHidden && !_panelOpen && mounted) {
+    if (_navHidden && mounted) {
       setState(() => _navHidden = false);
     }
   }
 
   /// 导航项对应的页面列表
   late final List<Widget> _pages = [
-    HomePage(
-      onPanelProgress: (p) {
-        if (!mounted) return;
-        final open = p > 0.01;
-        if (_panelOpen != open) {
-          setState(() => _panelOpen = open);
-        }
-      },
-      onScroll: _onScrollDelta,
-    ),
+    HomePage(onScroll: _onScrollDelta),
     HistoryPage(onScroll: _onScrollDelta),
     ProfilePage(onScroll: _onScrollDelta),
   ];
@@ -192,7 +201,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       await Future<void>.delayed(const Duration(seconds: 2));
       if (!mounted) return;
       try {
-        final result = await UpdateService.instance.checkForUpdate(force: false);
+        final result = await UpdateService.instance.checkForUpdate(
+          force: false,
+        );
         if (!mounted || !result.hasUpdate || result.release == null) return;
         await showUpdateDialog(context, result);
       } catch (_) {
@@ -230,11 +241,97 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   /// 导航项点击事件处理函数（带动画滑到对应页）
   void _onItemTapped(int index) {
+    HapticFeedback.selectionClick();
     setState(() {
       _selectedIndex = index; // 更新选中的导航项索引
     });
     // 点击导航项：瞬间切换（左右滑动仍保留滑动切换）
     _pageController.jumpToPage(index);
+  }
+
+  /// 胶囊导航栏单个条目：选中项带强调色浅底胶囊，未选中使用次要文字色
+  Widget _buildNavItem(
+    int index,
+    AppColorScheme c, {
+    required bool reduceMotion,
+  }) {
+    final selected = index == _selectedIndex;
+    final destination = _navDestinations[index];
+    final color = selected ? c.accent : c.secondaryText;
+    return Pressable(
+      onTap: () => _onItemTapped(index),
+      pressedScale: 0.96,
+      // 触觉反馈由 _onItemTapped 统一触发，避免重复
+      enableHaptic: false,
+      child: Semantics(
+        button: true,
+        selected: selected,
+        child: AnimatedContainer(
+          duration: reduceMotion
+              ? Duration.zero
+              : const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          decoration: BoxDecoration(
+            color: selected
+                ? c.accent.withValues(alpha: 0.14)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(22),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(destination.icon, size: 22, color: color),
+              const SizedBox(height: 2),
+              Text(
+                destination.label,
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  height: 1.1,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: color,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 悬浮胶囊底部导航栏
+  Widget _buildNavBar(AppColorScheme c, {required bool reduceMotion}) {
+    return Container(
+      height: _navBarHeight,
+      decoration: BoxDecoration(
+        color: c.cardBackground.withValues(alpha: 0.94),
+        borderRadius: BorderRadius.circular(30),
+        border: Border.all(color: c.divider.withValues(alpha: 0.7), width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.12),
+            blurRadius: 20,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          child: Row(
+            children: [
+              for (var i = 0; i < _navDestinations.length; i++)
+                Expanded(
+                  child: _buildNavItem(i, c, reduceMotion: reduceMotion),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -245,13 +342,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     // 强 ease-out（cubic-bezier(0.23,1,0.32,1)）：进入/退出类动画快速响应
     final navAnim = reduce ? Duration.zero : const Duration(milliseconds: 220);
     final navCurve = reduce ? Curves.linear : const Cubic(0.23, 1, 0.32, 1);
-    // 浮动导航栏高度（含底部安全区）：导航可见时内容底部留出该空间，隐藏时内容占满
+    // 浮动导航栏高度（含底部外边距与安全区）：导航可见时内容底部留出该空间，隐藏时内容占满
     final navInset =
-        kBottomNavigationBarHeight + MediaQuery.of(context).padding.bottom;
+        _navBarHeight +
+        _navBarBottomMargin +
+        MediaQuery.of(context).padding.bottom;
     return Scaffold(
       body: Stack(
         children: [
-          // 页面内容：导航可见时底部留白，隐藏时占满全屏（负一页因此占住导航区域）
+          // 页面内容：导航可见时底部留白，隐藏时占满全屏
           AnimatedPadding(
             duration: navAnim,
             curve: navCurve,
@@ -260,10 +359,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               onPointerDown: (_) => _onTapToShow(),
               child: PageView(
                 controller: _pageController,
-                // 负一页打开时禁止翻页滑动，横滑只操作负一页
-                physics: _panelOpen
-                    ? const NeverScrollableScrollPhysics()
-                    : const _HighResistancePagePhysics(),
+                physics: const _HighResistancePagePhysics(),
                 onPageChanged: (index) {
                   setState(() {
                     _selectedIndex = index;
@@ -279,35 +375,26 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               ),
             ),
           ),
-          // 浮动底部导航栏（弹窗式覆盖，不占布局位）
+          // 浮动胶囊底部导航栏（弹窗式覆盖，不占布局位）
           Align(
             alignment: Alignment.bottomCenter,
-            child: AnimatedSlide(
-              offset: _navVisible ? Offset.zero : const Offset(0, 1),
-              duration: navAnim,
-              curve: navCurve,
-              child: SafeArea(
-                top: false,
-                child: BottomNavigationBar(
-                  items: const [
-                    BottomNavigationBarItem(
-                      icon: Icon(Icons.home),
-                      label: '首页',
+            child: IgnorePointer(
+              ignoring: !_navVisible,
+              child: AnimatedSlide(
+                offset: _navVisible ? Offset.zero : const Offset(0, 1),
+                duration: navAnim,
+                curve: navCurve,
+                child: SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      16,
+                      0,
+                      16,
+                      _navBarBottomMargin,
                     ),
-                    BottomNavigationBarItem(
-                      icon: Icon(Icons.history),
-                      label: '历史',
-                    ),
-                    BottomNavigationBarItem(
-                      icon: Icon(Icons.person),
-                      label: '我的',
-                    ),
-                  ],
-                  currentIndex: _selectedIndex,
-                  selectedItemColor: c.accent,
-                  unselectedItemColor: c.secondaryText,
-                  backgroundColor: c.cardBackground,
-                  onTap: _onItemTapped,
+                    child: _buildNavBar(c, reduceMotion: reduce),
+                  ),
                 ),
               ),
             ),

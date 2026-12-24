@@ -1,13 +1,11 @@
-﻿import 'dart:async';
-import 'package:flutter/material.dart';
-import 'package:file_picker/file_picker.dart';
-import '../../core/utils/zip_importer.dart';
+﻿import 'package:flutter/material.dart';
 import '../../core/utils/comic_manager.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/themes/theme_controller.dart';
 import 'preferences_page.dart';
 import 'settings_page.dart';
-import '../widgets/import_progress_dialog.dart';
+import '../widgets/import_file_action.dart';
+import '../widgets/pressable.dart';
 
 class ProfilePage extends StatefulWidget {
   /// 页面滚动方向回调（正=向下滚，负=向上滚），MainScreen 据此隐藏/显示底部导航栏
@@ -23,8 +21,6 @@ class _ProfilePageState extends State<ProfilePage> {
   final ComicManager comicManager = ComicManager();
   final ThemeController _themeController = ThemeController();
   bool _isImporting = false;
-  StreamController<ImportProgress>? _progressController;
-  bool _importDialogOpen = false;
 
   @override
   void initState() {
@@ -47,84 +43,28 @@ class _ProfilePageState extends State<ProfilePage> {
       return;
     }
 
-    FilePickerResult? result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['zip', 'cbz', 'epub', 'pdf', 'txt'],
-      allowMultiple: true,
-    );
-    if (result == null || result.files.isEmpty) return;
-
-    final files = result.files
-        .map((f) => f.path)
-        .where((p) => p != null)
-        .cast<String>()
-        .toList();
-
-    await _runBatchImport(files);
-  }
-
-  /// 执行批量导入并展示进度（文件选择与文件浏览页共用）
-  Future<void> _runBatchImport(List<String> files) async {
-    if (files.isEmpty) return;
-
-    setState(() {
-      _isImporting = true;
-    });
-
-    _progressController = StreamController<ImportProgress>.broadcast();
-    // 记录进度对话框是否还开着（后台运行/外部关闭后为 false）
-    _importDialogOpen = true;
-    showImportProgressDialog(
+    await pickAndImportFiles(
       context,
-      controller: _progressController!,
-      title: '正在导入文件',
-      onDialogClosed: () {
-        _importDialogOpen = false;
+      onImportStarted: () {
+        if (mounted) {
+          setState(() {
+            _isImporting = true;
+          });
+        }
+      },
+      onImportEnded: () {
+        if (mounted) {
+          setState(() {
+            _isImporting = false;
+          });
+        }
       },
     );
-
-    try {
-      final result = await comicManager.importPaths(
-        files,
-        onProgress: (progress) {
-          _progressController?.add(progress);
-        },
-      );
-
-      if (!mounted) return;
-      // 只在进度对话框还开着时关闭它，避免误关当前页面
-      if (_importDialogOpen) {
-        if (Navigator.of(context, rootNavigator: true).canPop()) {
-          Navigator.of(context, rootNavigator: true).pop();
-        }
-        _importDialogOpen = false;
-      }
-
-      final msg = result.errors.isEmpty
-          ? '成功导入 ${result.success} 个文件'
-          : '成功导入 ${result.success} 个，失败 ${result.errors.length} 个\n${result.errors.join('\n')}';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(msg, maxLines: 5),
-          duration: const Duration(seconds: 4),
-        ),
-      );
-    } finally {
-      await _progressController?.close();
-      _progressController = null;
-
-      if (mounted) {
-        setState(() {
-          _isImporting = false;
-        });
-      }
-    }
   }
 
   @override
   void dispose() {
     _themeController.removeListener(_onThemeChanged);
-    _progressController?.close();
     super.dispose();
   }
 
@@ -133,7 +73,8 @@ class _ProfilePageState extends State<ProfilePage> {
     final c = _themeController.colors;
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
-        if (notification is ScrollUpdateNotification) {
+        if (notification is ScrollUpdateNotification &&
+            notification.metrics.axis == Axis.vertical) {
           final delta = notification.scrollDelta ?? 0;
           if (delta.abs() >= 0.5) {
             widget.onScroll?.call(delta);
@@ -216,8 +157,9 @@ class _ProfilePageState extends State<ProfilePage> {
     bool isLoading = false,
   }) {
     final c = _themeController.colors;
-    return GestureDetector(
+    return Pressable(
       onTap: isLoading ? null : onTap,
+      pressedScale: 0.99,
       child: Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(

@@ -1,6 +1,5 @@
-﻿import 'dart:io';
+import 'dart:io';
 import '../../core/utils/cover_cache.dart';
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
@@ -10,11 +9,11 @@ import 'epub_detail_page.dart';
 import 'pdf_detail_page.dart';
 import 'custom_group_page.dart';
 import '../widgets/add_comics_sheet.dart';
+import '../widgets/import_file_action.dart';
+import '../widgets/pressable.dart';
 import '../../core/models/comic_model.dart';
-import '../../core/services/comic_service.dart';
 import '../../core/utils/comic_manager.dart';
 import '../../core/utils/app_config.dart';
-import '../../core/utils/reading_duration.dart';
 import '../../core/utils/group_manager.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/themes/theme_controller.dart';
@@ -25,13 +24,10 @@ import '../../core/themes/app_colors.dart';
 /// - 按导入时间正序/倒序、文件类型排序
 /// - 网格列数随屏幕宽度自适应
 class HomePage extends StatefulWidget {
-  /// 负一页开合进度回调（0-1），MainScreen 据此隐藏/显示底部导航栏
-  final ValueChanged<double>? onPanelProgress;
-
   /// 页面滚动方向回调（正=向下滚，负=向上滚）
   final ValueChanged<double>? onScroll;
 
-  const HomePage({super.key, this.onPanelProgress, this.onScroll});
+  const HomePage({super.key, this.onScroll});
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -45,47 +41,12 @@ enum _SortMode {
   shelves, // 书架分类（一层一层，每层命名放书）
 }
 
-class _HomePageState extends State<HomePage>
-    with SingleTickerProviderStateMixin {
+class _HomePageState extends State<HomePage> {
   final comicManager = ComicManager();
   final ThemeController _themeController = ThemeController();
   final AppConfig _appConfig = AppConfig();
   _SortMode _sortMode = _SortMode.type;
   bool _loading = true;
-
-  // ---------------- 负一页（左侧滑出面板） ----------------
-
-  /// 面板开合动画：0 = 关闭，1 = 完全展开
-  late final AnimationController _panelController;
-
-  /// 面板拖动中（跟手）
-  bool _panelDragging = false;
-
-  /// 漫画拖拽中（拖拽排序时禁用负一页手势，避免误拉出面板）
-  bool _comicDragging = false;
-  Timer? _comicDragResetTimer;
-
-  /// 设置拖拽状态；拖拽异常/取消时 5 秒后自动恢复（避免负一页手势被永久屏蔽）
-  void _setComicDragging(bool v) {
-    _comicDragging = v;
-    _comicDragResetTimer?.cancel();
-    if (v) {
-      _comicDragResetTimer = Timer(const Duration(seconds: 5), () {
-        _comicDragging = false;
-      });
-    }
-  }
-
-  /// 拖动起始点与起始进度
-  double _panelDragStartX = 0;
-  double _panelDragStartProgress = 0;
-
-  /// 面板宽度 = 屏宽 * 0.75
-  double get _panelWidth => MediaQuery.of(context).size.width * 0.75;
-
-  /// 负一页最近阅读（最多 8 本，按最近阅读时间倒序）
-  List<Comic> _recentList = [];
-  final Map<String, DateTime> _recentLastRead = {};
 
   /// 自定义分组列表（自定义排序模式显示）
   List<CustomGroup> _groups = [];
@@ -98,8 +59,6 @@ class _HomePageState extends State<HomePage>
 
   /// 每本书是否已读完（按进度计算，读完的显示「已读完」角标）
   final Map<String, bool> _finishedMap = {};
-  int _todayMinutes = 0;
-  bool _panelRefreshed = false;
 
   @override
   void initState() {
@@ -111,23 +70,7 @@ class _HomePageState extends State<HomePage>
           _SortMode.values.length - 1,
         ))];
     _gridSize = _appConfig.homeGridSize.clamp(0, 2);
-    // 负一页开合动画（350ms 丝滑）
-    _panelController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 350),
-    );
-    // 负一页进度变化 → 通知 MainScreen 隐藏/显示底部导航栏
-    _panelController.addListener(() {
-      widget.onPanelProgress?.call(_panelController.value);
-      // 面板完全打开时刷新今日阅读时长（全局计时，打开时可能已变化）
-      if (_panelController.value >= 0.99 && !_panelRefreshed) {
-        _panelRefreshed = true;
-        _loadTodayDuration();
-      }
-      if (_panelController.value < 0.01) _panelRefreshed = false;
-    });
     _loadComics();
-    _loadTodayDuration();
     // 监听全局主题变化，切换主题时立即刷新
     _themeController.addListener(_onThemeChanged);
   }
@@ -135,17 +78,11 @@ class _HomePageState extends State<HomePage>
   @override
   void dispose() {
     _themeController.removeListener(_onThemeChanged);
-    _panelController.dispose();
     super.dispose();
   }
 
   void _onThemeChanged() {
     if (mounted) setState(() {});
-  }
-
-  Future<void> _loadTodayDuration() async {
-    final m = await ReadingDurationService.todayMinutes();
-    if (mounted) setState(() => _todayMinutes = m);
   }
 
   Future<void> _loadComics() async {
@@ -154,7 +91,7 @@ class _HomePageState extends State<HomePage>
     for (final comic in comicManager.comics) {
       _importTimes[comic.name] = _estimateImportTime(comic);
     }
-    await Future.wait([_loadRecentComics(), _loadGroups()]);
+    await Future.wait([_loadReadingProgress(), _loadGroups()]);
     if (mounted) {
       setState(() {
         _loading = false;
@@ -168,30 +105,10 @@ class _HomePageState extends State<HomePage>
     _groups = List<CustomGroup>.from(comicManager.groupManager.groups);
   }
 
-  /// 加载阅读进度：计算每本书是否读完（书卡角标）+ 负一页最近阅读
-  Future<void> _loadRecentComics() async {
+  /// 加载阅读进度：计算每本书是否读完（书卡角标）
+  Future<void> _loadReadingProgress() async {
     final entries = await comicManager.loadAllReadingProgress();
     final byName = {for (final c in comicManager.comics) c.name: c};
-
-    final sorted = List<ReadingProgressEntry>.from(entries)
-      ..sort((a, b) {
-        final ta = a.lastReadAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-        final tb = b.lastReadAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-        return tb.compareTo(ta);
-      });
-
-    // 负一页最近阅读（最多 8 本）
-    final recent = <Comic>[];
-    _recentLastRead.clear();
-    for (final entry in sorted) {
-      final comic = byName[entry.comicName];
-      if (comic == null) continue;
-      if (!recent.contains(comic)) recent.add(comic);
-      _recentLastRead[entry.comicName] =
-          entry.lastReadAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-      if (recent.length >= 8) break;
-    }
-    _recentList = recent;
 
     // 读完判定：手动状态优先，否则最后一章 + 95% 自动规则（见 ComicManager.isFinished）
     _finishedMap.clear();
@@ -394,17 +311,21 @@ class _HomePageState extends State<HomePage>
     );
   }
 
+  /// 切换排序方式并持久化（底部排序菜单与顶部快捷标签共用）
+  void _setSortMode(_SortMode mode) {
+    setState(() {
+      _sortMode = mode;
+    });
+    _appConfig.setHomeSortMode(mode.index);
+  }
+
   Widget _buildSortOption(_SortMode mode, String label) {
     final c = _themeController.colors;
     final selected = _sortMode == mode;
     return InkWell(
       onTap: () {
         Navigator.pop(context);
-        setState(() {
-          _sortMode = mode;
-        });
-        // 持久化排序方式
-        _appConfig.setHomeSortMode(mode.index);
+        _setSortMode(mode);
       },
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
@@ -421,6 +342,65 @@ class _HomePageState extends State<HomePage>
               ),
             ),
             if (selected) Icon(Icons.check, size: 20, color: c.accent),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 顶部快捷排序标签栏（默认 / 类型 / 文件夹 / 书架）
+  Widget _buildSortChipBar(AppColorScheme c) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+      child: Row(
+        children: [
+          _buildSortChip(_SortMode.timeDesc, '默认', c),
+          const SizedBox(width: 8),
+          _buildSortChip(_SortMode.type, '类型', c),
+          const SizedBox(width: 8),
+          _buildSortChip(_SortMode.folders, '文件夹', c),
+          const SizedBox(width: 8),
+          _buildSortChip(_SortMode.shelves, '书架', c),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSortChip(_SortMode mode, String label, AppColorScheme c) {
+    final selected = _sortMode == mode;
+    return Pressable(
+      onTap: () => _setSortMode(mode),
+      pressedScale: 0.95,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected
+              ? c.accent.withValues(alpha: 0.15)
+              : c.cardBackground,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: selected
+                ? c.accent.withValues(alpha: 0.4)
+                : c.divider,
+            width: 1,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (selected) ...[
+              Icon(Icons.check, size: 14, color: c.accent),
+              const SizedBox(width: 4),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                color: selected ? c.accent : c.primaryText,
+              ),
+            ),
           ],
         ),
       ),
@@ -713,7 +693,8 @@ class _HomePageState extends State<HomePage>
     final c = _themeController.colors;
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
-        if (notification is ScrollUpdateNotification) {
+        if (notification is ScrollUpdateNotification &&
+            notification.metrics.axis == Axis.vertical) {
           final delta = notification.scrollDelta ?? 0;
           if (delta.abs() >= 0.5) {
             widget.onScroll?.call(delta);
@@ -721,470 +702,84 @@ class _HomePageState extends State<HomePage>
         }
         return false;
       },
-      child: Listener(
-        onPointerDown: _onPanelPointerDown,
-        onPointerMove: _onPanelPointerMove,
-        onPointerUp: (_) => _onPanelPointerEnd(),
-        onPointerCancel: (_) => _onPanelPointerEnd(),
-        child: Stack(
-          children: [
-            Scaffold(
-              appBar: AppBar(
-                title: const Text('鲸阅'),
-                backgroundColor: c.appBarBackground,
-                foregroundColor: c.appBarForeground,
-                elevation: 0,
-                actions: [
-                  // 右上角统一设置菜单：排序方式 + 书架图标大小
-                  PopupMenuButton<String>(
-                    icon: Icon(Icons.tune, color: c.iconColor),
-                    tooltip: '排序方式与图标大小',
-                    color: c.cardBackground,
-                    // 圆润边角的弹出菜单
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    onSelected: (value) {
-                      switch (value) {
-                        case 'sort':
-                          _showSortMenu();
-                          break;
-                        case 'size':
-                          _showGridSizeMenu();
-                          break;
-                      }
-                    },
-                    itemBuilder: (context) => [
-                      PopupMenuItem(
-                        value: 'sort',
-                        child: Row(
-                          children: [
-                            Icon(Icons.sort, size: 20, color: c.iconColor),
-                            const SizedBox(width: 12),
-                            Text(
-                              '排序方式',
-                              style: TextStyle(
-                                fontSize: 15,
-                                color: c.primaryText,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      PopupMenuItem(
-                        value: 'size',
-                        child: Row(
-                          children: [
-                            Icon(Icons.grid_view, size: 20, color: c.iconColor),
-                            const SizedBox(width: 12),
-                            Text(
-                              '书架图标大小',
-                              style: TextStyle(
-                                fontSize: 15,
-                                color: c.primaryText,
-                              ),
-                            ),
-                          ],
-                        ),
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('鲸阅'),
+          backgroundColor: c.appBarBackground,
+          foregroundColor: c.appBarForeground,
+          elevation: 0,
+          actions: [
+            // 右上角统一设置菜单：排序方式 + 书架图标大小
+            PopupMenuButton<String>(
+              icon: Icon(Icons.tune, color: c.iconColor),
+              tooltip: '排序方式与图标大小',
+              color: c.cardBackground,
+              // 圆润边角的弹出菜单
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+              onSelected: (value) {
+                switch (value) {
+                  case 'sort':
+                    _showSortMenu();
+                    break;
+                  case 'size':
+                    _showGridSizeMenu();
+                    break;
+                }
+              },
+              itemBuilder: (context) => [
+                PopupMenuItem(
+                  value: 'sort',
+                  child: Row(
+                    children: [
+                      Icon(Icons.sort, size: 20, color: c.iconColor),
+                      const SizedBox(width: 12),
+                      Text(
+                        '排序方式',
+                        style: TextStyle(fontSize: 15, color: c.primaryText),
                       ),
                     ],
                   ),
-                ],
-              ),
-              body: Container(
-                color: c.scaffoldBackground,
-                child: _loading
-                    ? Center(child: CircularProgressIndicator(color: c.accent))
-                    : comicManager.comics.isEmpty
-                    ? _buildEmpty()
-                    : _sortMode == _SortMode.folders
-                    ? _buildGroupGrid()
-                    : _sortMode == _SortMode.shelves
-                    ? _buildBookshelfView(c)
-                    : _buildBookGrid(),
-              ),
-            ),
-            // 负一页遮罩（面板打开时半透明，点击收起）
-            _buildPanelMask(c),
-            // 负一页（左侧滑出，宽 3/4 屏，竖向全满）
-            _buildLeftPanel(c),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // ---------------- 负一页：手势与面板 ----------------
-
-  /// 记录拖动起点
-  double _panelDragStartY = 0;
-
-  void _onPanelPointerDown(PointerDownEvent e) {
-    _panelDragStartX = e.position.dx;
-    _panelDragStartY = e.position.dy;
-    _panelDragStartProgress = _panelController.value;
-    _panelDragging = false;
-  }
-
-  void _onPanelPointerMove(PointerMoveEvent e) {
-    // 拖拽漫画排序时忽略负一页手势，避免面板被误拉出
-    if (_comicDragging) return;
-    final dx = e.position.dx - _panelDragStartX;
-    final dy = e.position.dy - _panelDragStartY;
-
-    if (!_panelDragging) {
-      // 未进入拖动：判断是否启动
-      if (dx.abs() < 6 || dx.abs() < dy.abs()) return; // 位移太小或纵向滚动
-      final progress = _panelController.value;
-      final closed = progress <= 0.01;
-      final open = progress >= 0.99;
-      if (closed &&
-          _panelDragStartX >
-              MediaQuery.of(context).size.width * _appConfig.panelTriggerZone)
-        return; // 关闭时仅左侧触发区可拉出（偏好可调）
-      if (open && _panelDragStartX > _panelWidth + 48) return; // 完全打开时遮罩区仅点击
-      _panelDragging = true;
-    }
-    // 跟手更新进度（丝滑）
-    _panelController.value = (_panelDragStartProgress + dx / _panelWidth).clamp(
-      0.0,
-      1.0,
-    );
-  }
-
-  void _onPanelPointerEnd() {
-    if (_panelDragging) {
-      _panelDragging = false;
-      final v = _panelController.value;
-      final threshold = _appConfig.panelSnapThreshold;
-      if (MediaQuery.of(context).disableAnimations) {
-        _panelController.value = v >= threshold ? 1.0 : 0.0;
-        return;
-      }
-      // 吸附阈值与回弹时长可配置（手势灵敏度）
-      _panelController.animateTo(
-        v >= threshold ? 1.0 : 0.0,
-        duration: Duration(
-          milliseconds:
-              (v >= threshold
-                      ? _appConfig.panelSnapOpenMs
-                      : _appConfig.panelSnapCloseMs)
-                  .round(),
-        ),
-        curve: Curves.easeOutCubic,
-      );
-      return;
-    }
-    // 未拖拽（即点击）：负一页打开时点击任意处 → 收起负一页（导航随之恢复显示）
-    if (_panelController.value > 0.01) {
-      _closePanel();
-    }
-  }
-
-  void _closePanel() {
-    _panelDragging = false;
-    // 系统减少动态效果：直接收起，不做位移动画
-    if (MediaQuery.of(context).disableAnimations) {
-      _panelController.value = 0;
-      return;
-    }
-    // 退出动画用 ease-out：快速响应，不滞留（回弹时长可配置）
-    _panelController.animateTo(
-      0.0,
-      duration: Duration(milliseconds: _appConfig.panelSnapCloseMs.round()),
-      curve: Curves.easeOutCubic,
-    );
-  }
-
-  Widget _buildPanelMask(AppColorScheme c) {
-    return AnimatedBuilder(
-      animation: _panelController,
-      builder: (context, _) {
-        final p = _panelController.value;
-        return IgnorePointer(
-          ignoring: p <= 0.001,
-          child: GestureDetector(
-            onTap: _closePanel,
-            child: Container(color: Colors.black.withValues(alpha: 0.3 * p)),
-          ),
-        );
-      },
-    );
-  }
-
-  /// 负一页面板：宽 3/4 屏、竖向全满，右侧圆角 + 阴影
-  Widget _buildLeftPanel(AppColorScheme c) {
-    return AnimatedBuilder(
-      animation: _panelController,
-      builder: (context, _) {
-        final p = _panelController.value;
-        return Transform.translate(
-          offset: Offset(-_panelWidth * (1 - p), 0),
-          child: Container(
-            width: _panelWidth,
-            height: double.infinity,
-            decoration: BoxDecoration(
-              color: c.cardBackground,
-              borderRadius: const BorderRadius.horizontal(
-                right: Radius.circular(20),
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.25),
-                  blurRadius: 24,
-                  offset: const Offset(4, 0),
+                ),
+                PopupMenuItem(
+                  value: 'size',
+                  child: Row(
+                    children: [
+                      Icon(Icons.grid_view, size: 20, color: c.iconColor),
+                      const SizedBox(width: 12),
+                      Text(
+                        '书架图标大小',
+                        style: TextStyle(fontSize: 15, color: c.primaryText),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
-            child: _buildLeftPanelContent(c),
-          ),
-        );
-      },
-    );
-  }
-
-  /// 负一页内容：最近阅读（从上到下）+ 底部统计
-  Widget _buildLeftPanelContent(AppColorScheme c) {
-    final total = comicManager.comics.length;
-    final finishedCount = _finishedMap.values.where((v) => v).length;
-    final shelfCount = _groups.where((g) => g.kind == 'shelf').length;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // 今日阅读时长卡片（打开时数字滚动）
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-            decoration: BoxDecoration(
-              color: c.scaffoldBackground,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: c.divider, width: 1),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: c.accent.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Icon(Icons.timer_outlined, size: 22, color: c.accent),
-                ),
-                const SizedBox(width: 12),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          ],
+        ),
+        body: Container(
+          color: c.scaffoldBackground,
+          child: _loading
+              ? Center(child: CircularProgressIndicator(color: c.accent))
+              : comicManager.comics.isEmpty
+              ? _buildEmpty()
+              : Column(
                   children: [
-                    Text(
-                      '今日阅读时长',
-                      style: TextStyle(fontSize: 12, color: c.secondaryText),
-                    ),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.baseline,
-                      textBaseline: TextBaseline.alphabetic,
-                      children: [
-                        TweenAnimationBuilder<int>(
-                          tween: IntTween(begin: 0, end: _todayMinutes),
-                          duration: const Duration(milliseconds: 800),
-                          curve: const Cubic(0.23, 1, 0.32, 1),
-                          builder: (context, value, _) => Text(
-                            '$value',
-                            style: TextStyle(
-                              fontSize: 26,
-                              fontWeight: FontWeight.bold,
-                              color: c.accent,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          '分钟',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: c.secondaryText,
-                          ),
-                        ),
-                      ],
+                    _buildSortChipBar(c),
+                    Expanded(
+                      child: _sortMode == _SortMode.folders
+                          ? _buildGroupGrid()
+                          : _sortMode == _SortMode.shelves
+                          ? _buildBookshelfView(c)
+                          : _buildBookGrid(),
                     ),
                   ],
                 ),
-              ],
-            ),
-          ),
         ),
-        // 标题
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
-          child: Row(
-            children: [
-              Icon(Icons.history, size: 18, color: c.accent),
-              const SizedBox(width: 8),
-              Text(
-                '最近阅读',
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.bold,
-                  color: c.primaryText,
-                ),
-              ),
-            ],
-          ),
-        ),
-        // 最近阅读列表（从上到下）
-        Expanded(
-          child: _recentList.isEmpty
-              ? Center(
-                  child: Text(
-                    '还没有阅读记录',
-                    style: TextStyle(fontSize: 13, color: c.secondaryText),
-                  ),
-                )
-              : ListView.separated(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  itemCount: _recentList.length > 3 ? 3 : _recentList.length,
-                  separatorBuilder: (context, index) =>
-                      Divider(height: 1, color: c.divider),
-                  itemBuilder: (context, index) {
-                    final comic = _recentList[index];
-                    return InkWell(
-                      onTap: () {
-                        _closePanel();
-                        _openComic(comic);
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        child: Row(
-                          children: [
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(4),
-                              child: SizedBox(
-                                width: 36,
-                                height: 48,
-                                child: _buildPanelThumb(comic, c),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    comic.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      color: c.primaryText,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  if (_recentLastRead[comic.name] != null)
-                                    Text(
-                                      _formatPanelTime(
-                                        _recentLastRead[comic.name]!,
-                                      ),
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        color: c.secondaryText,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                            if (_finishedMap[comic.name] ?? false)
-                              Text(
-                                '已读完',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w600,
-                                  color: c.accent,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-        ),
-        // 底部统计
-        Container(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          decoration: BoxDecoration(
-            border: Border(top: BorderSide(color: c.divider)),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: [
-              _buildPanelStat(c, total, '总书'),
-              _buildPanelStat(c, finishedCount, '已读完'),
-              _buildPanelStat(c, shelfCount, '书架层'),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildPanelStat(AppColorScheme c, int value, String label) {
-    return Column(
-      children: [
-        TweenAnimationBuilder<int>(
-          tween: IntTween(begin: 0, end: value),
-          duration: const Duration(milliseconds: 700),
-          curve: const Cubic(0.23, 1, 0.32, 1),
-          builder: (context, v, _) => Text(
-            '$v',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-              color: c.primaryText,
-            ),
-          ),
-        ),
-        const SizedBox(height: 2),
-        Text(label, style: TextStyle(fontSize: 11, color: c.secondaryText)),
-      ],
-    );
-  }
-
-  Widget _buildPanelThumb(Comic comic, AppColorScheme c) {
-    final coverPath = comic.coverImagePath;
-    if (coverPath != null && coverPath.isNotEmpty) {
-      final file = File(coverPath);
-      if (CoverCache.exists(coverPath)) {
-        return Image.file(file, fit: BoxFit.cover, cacheWidth: 96);
-      }
-    }
-    return Container(
-      color: c.iconBackground,
-      child: Icon(
-        comic.isPdf
-            ? Icons.picture_as_pdf
-            : comic.isEpub
-            ? Icons.menu_book
-            : Icons.image,
-        size: 16,
-        color: c.iconColor,
       ),
     );
-  }
-
-  String _formatPanelTime(DateTime time) {
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final day = DateTime(time.year, time.month, time.day);
-    final diff = today.difference(day).inDays;
-    if (diff == 0) {
-      final h = time.hour.toString().padLeft(2, '0');
-      final m = time.minute.toString().padLeft(2, '0');
-      return '今天 $h:$m';
-    }
-    if (diff == 1) return '昨天';
-    if (diff < 7) return '$diff 天前';
-    return '${time.month}月${time.day}日';
   }
 
   // ---------------- 文件夹分类 ----------------
@@ -1252,9 +847,7 @@ class _HomePageState extends State<HomePage>
           );
         },
       ),
-      onDragStart: (_) => _setComicDragging(true),
       onReorder: (oldIndex, newIndex) {
-        _setComicDragging(false);
         // 长按后未移动 → 弹文件夹菜单（改名/删除）
         if (oldIndex == newIndex) {
           final gi = oldIndex - 1;
@@ -1287,7 +880,7 @@ class _HomePageState extends State<HomePage>
 
   /// 新建文件夹卡（与文件夹卡同尺寸：封面区 + 名称行 + 占位行）
   Widget _buildNewFolderCard(AppColorScheme c) {
-    return GestureDetector(
+    return Pressable(
       onTap: _showCreateGroupDialog,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1332,7 +925,7 @@ class _HomePageState extends State<HomePage>
         .whereType<Comic>()
         .take(4)
         .toList();
-    return GestureDetector(
+    return Pressable(
       onTap: () async {
         await Navigator.push(
           context,
@@ -1581,7 +1174,6 @@ class _HomePageState extends State<HomePage>
     }
   }
 
-
   /// 新建文件夹
   Future<void> _showCreateGroupDialog() async {
     final c = _themeController.colors;
@@ -1643,7 +1235,7 @@ class _HomePageState extends State<HomePage>
   Widget _buildNewShelfBar(AppColorScheme c) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-      child: GestureDetector(
+      child: Pressable(
         onTap: _showCreateShelfDialog,
         child: Container(
           width: double.infinity,
@@ -1679,7 +1271,7 @@ class _HomePageState extends State<HomePage>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         // 层标题：点击进入分类页，长按改名/删除，右侧添加
-        GestureDetector(
+        Pressable(
           // 点击进入分类页，长按弹层操作菜单（重命名/删除/调整位置）
           onLongPress: () => _showShelfActions(group),
           onTap: () async {
@@ -1761,13 +1353,8 @@ class _HomePageState extends State<HomePage>
                           return _buildShelfDragFeedback(comic, c);
                         },
                       ),
-                      onDragStart: (_) {
-                        _comicDragging = true;
-                        _onDragStartFeedback();
-                      },
+                      onDragStart: (_) => _onDragStartFeedback(),
                       onReorder: (oldIndex, newIndex) {
-                        // 拖拽结束 → 恢复负一页手势
-                        _comicDragging = false;
                         // 长按后未移动，则弹书操作菜单
                         if (oldIndex == newIndex) {
                           if (oldIndex >= 0 && oldIndex < books.length) {
@@ -1811,7 +1398,7 @@ class _HomePageState extends State<HomePage>
   /// 固定尺寸（宽 92、高 168），供 Wrap 排满换行使用
   Widget _buildShelfBookCard(AppColorScheme c, CustomGroup group, Comic comic) {
     final finished = _finishedMap[comic.name] ?? false;
-    return GestureDetector(
+    return Pressable(
       onTap: () => _openComic(comic),
       child: SizedBox(
         width: 92,
@@ -2428,24 +2015,59 @@ class _HomePageState extends State<HomePage>
     }
   }
 
+  /// 空状态点击导入：复用共享导入流程，完成后重新加载首页数据
+  Future<void> _importFromEmpty() async {
+    await pickAndImportFiles(context);
+    if (!mounted) return;
+    await _loadComics();
+    if (mounted) setState(() {});
+  }
+
   Widget _buildEmpty() {
     final c = _themeController.colors;
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.auto_stories, size: 64, color: c.iconColor),
-          const SizedBox(height: 16),
-          Text(
-            '还没有导入任何书',
-            style: TextStyle(color: c.secondaryText, fontSize: 16),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            '在"我的"页点击"导入文件"',
-            style: TextStyle(color: c.secondaryText, fontSize: 13),
-          ),
-        ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 32),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.auto_stories, size: 64, color: c.iconColor),
+            const SizedBox(height: 16),
+            Text(
+              '还没有导入任何书',
+              style: TextStyle(
+                color: c.primaryText,
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '支持 ZIP / CBZ / PDF / EPUB / TXT',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: c.secondaryText, fontSize: 13),
+            ),
+            const SizedBox(height: 24),
+            FilledButton.icon(
+              onPressed: _importFromEmpty,
+              style: FilledButton.styleFrom(
+                backgroundColor: c.accent,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 28,
+                  vertical: 14,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              icon: const Icon(Icons.file_download, size: 20),
+              label: const Text(
+                '导入文件',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2516,13 +2138,8 @@ class _HomePageState extends State<HomePage>
                 return _buildDragCoverFeedback(comic, c);
               },
             ),
-            onDragStart: (_) {
-              _setComicDragging(true);
-              _onDragStartFeedback();
-            },
+            onDragStart: (_) => _onDragStartFeedback(),
             onReorder: (oldIndex, newIndex) {
-              // 拖拽结束 → 恢复负一页手势
-              _setComicDragging(false);
               // 长按后未移动（起始 == 结束）→ 弹书操作菜单
               if (oldIndex == newIndex) {
                 if (oldIndex >= 0 && oldIndex < comics.length) {
@@ -2650,9 +2267,10 @@ class _BookCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = ThemeController().colors;
-    return GestureDetector(
+    return Pressable(
       onTap: onTap,
       onLongPress: onLongPress,
+      pressedScale: 0.97,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
