@@ -61,6 +61,14 @@ class SourceComicDetail {
   });
 }
 
+/// 源站分类项（用于在线源按分类浏览）
+class SourceCategory {
+  final String id;
+  final String name;
+
+  const SourceCategory({required this.id, required this.name});
+}
+
 /// 章节内单张图片引用
 class SourceImage {
   final String url;
@@ -87,8 +95,23 @@ abstract class ComicSource {
   /// 图片/CDN 请求头
   Map<String, String> get imageHeaders;
 
+  /// 站内分类（无分类的源返回空列表）
+  List<SourceCategory> get categories => const [];
+
   /// 搜索漫画
   Future<List<SourceComicSummary>> search(String keyword);
+
+  /// 按分类浏览（page 从 1 开始）
+  Future<List<SourceComicSummary>> fetchCategory(
+    String categoryId, {
+    int page = 1,
+  }) async => const [];
+
+  /// 首页推荐（无推荐的源返回空列表）
+  Future<List<SourceComicSummary>> fetchRecommendations() async => const [];
+
+  /// 轻量测速（毫秒；不可用/失败返回 null）
+  Future<int?> measureLatency() async => null;
 
   /// 获取漫画详情（含章节列表）
   Future<SourceComicDetail> getDetail(String comicId);

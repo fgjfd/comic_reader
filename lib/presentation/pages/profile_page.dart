@@ -3,6 +3,7 @@ import '../../core/utils/comic_manager.dart';
 import '../../core/utils/transfer_manager.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/themes/theme_controller.dart';
+import 'download_manager_page.dart';
 import 'preferences_page.dart';
 import 'settings_page.dart';
 import 'source_search_page.dart';
@@ -117,7 +118,7 @@ class _ProfilePageState extends State<ProfilePage> {
                     _buildMenuItem(
                       icon: Icons.tune,
                       title: '偏好',
-                      subtitle: '主题颜色 / 字体设置 / 阅读偏好',
+                      subtitle: '主题 / 字体 / 震动 / 阅读偏好',
                       onTap: () {
                         AppNavigator.push(context, const PreferencesPage());
                       },
@@ -133,7 +134,7 @@ class _ProfilePageState extends State<ProfilePage> {
                     _buildMenuItem(
                       icon: Icons.file_download,
                       title: '导入文件',
-                      subtitle: '支持 PDF / ZIP / CBZ / EPUB / TXT，可批量导入，支持后台运行',
+                      subtitle: 'PDF/ZIP/CBZ/EPUB/TXT 批量导入，支持后台运行',
                       onTap: _importFiles,
                       isLoading: _isImportingNow,
                     ),
@@ -146,9 +147,25 @@ class _ProfilePageState extends State<ProfilePage> {
                 child: Column(
                   children: [
                     _buildMenuItem(
+                      icon: Icons.download_for_offline_outlined,
+                      title: '下载管理',
+                      subtitle: '查看下载任务、速度和剩余时间',
+                      onTap: () {
+                        AppNavigator.push(context, const DownloadManagerPage());
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                color: c.cardBackground,
+                margin: const EdgeInsets.only(bottom: 10),
+                child: Column(
+                  children: [
+                    _buildMenuItem(
                       icon: Icons.public,
                       title: '在线漫画源',
-                      subtitle: '漫蛙1 · 搜索公开章节并下载到书架',
+                      subtitle: '漫蛙1/2/3 / 拷贝漫画 / 漫画1234 · 分类浏览与导入站点脚本',
                       onTap: () {
                         AppNavigator.push(context, const SourceSearchPage());
                       },

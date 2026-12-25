@@ -18,6 +18,7 @@ class _GestureSettingsPageState extends State<GestureSettingsPage> {
   late double _pageSwitchResistance;
   late double _scrollSpeedRatio;
   late double _scrollFlingMultiplier;
+  late double _scrollFriction;
 
   @override
   void initState() {
@@ -26,6 +27,7 @@ class _GestureSettingsPageState extends State<GestureSettingsPage> {
     _pageSwitchResistance = _appConfig.pageSwitchResistance;
     _scrollSpeedRatio = _appConfig.scrollSpeedRatio;
     _scrollFlingMultiplier = _appConfig.scrollFlingMultiplier;
+    _scrollFriction = _appConfig.scrollFriction;
   }
 
   Widget _buildSlider({
@@ -132,7 +134,7 @@ class _GestureSettingsPageState extends State<GestureSettingsPage> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '漫画/PDF/EPUB/TXT 竖向滚动手感，立即生效',
+                      '漫画（含在线源）/PDF/EPUB/TXT 竖向滚动手感，立即生效',
                       style: TextStyle(fontSize: 12, color: c.secondaryText),
                     ),
                     const SizedBox(height: 8),
@@ -152,15 +154,29 @@ class _GestureSettingsPageState extends State<GestureSettingsPage> {
                     const Divider(height: 28),
                     _buildSlider(
                       title: '惯性滑行',
-                      subtitle: '松手后内容继续滑动的距离。调到最低可显著增加阻力',
+                      subtitle: '松手后继续滑行的强度；默认 0.85x 跟手且不会一路滑到底',
                       value: _scrollFlingMultiplier,
                       min: 0.5,
                       max: 1.5,
                       divisions: 20,
-                      label: '${_scrollFlingMultiplier.toStringAsFixed(1)}x',
+                      label: '${_scrollFlingMultiplier.toStringAsFixed(2)}x',
                       onChanged: (v) {
                         setState(() => _scrollFlingMultiplier = v);
                         _appConfig.setScrollFlingMultiplier(v);
+                      },
+                    ),
+                    const Divider(height: 24),
+                    _buildSlider(
+                      title: '滑行阻尼',
+                      subtitle: '数值越大松手后停止越快；默认 0.020（参考主流阅读器）',
+                      value: _scrollFriction,
+                      min: 0.012,
+                      max: 0.035,
+                      divisions: 23,
+                      label: _scrollFriction.toStringAsFixed(3),
+                      onChanged: (v) {
+                        setState(() => _scrollFriction = v);
+                        _appConfig.setScrollFriction(v);
                       },
                     ),
                   ],

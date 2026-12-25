@@ -1,0 +1,313 @@
+{
+  "schema": 1,
+  "id": "caigle",
+  "name": "拷贝漫画",
+  "baseUrl": "https://www.caigle.org/",
+  "imageReferer": "https://www.caigle.org/",
+  "timeoutSeconds": 15,
+  "retries": 2,
+  "headers": {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9",
+    "Referer": "https://www.caigle.org/"
+  },
+  "imageHeaders": {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
+    "Referer": "https://www.caigle.org/"
+  },
+  "search": {
+    "request": {
+      "url": "{{base}}search/{{keywordUrl}}.html",
+      "format": "html",
+      "timeoutSeconds": 12,
+      "retries": 1
+    },
+    "items": {
+      "css": "a.comics-card__poster"
+    },
+    "fields": {
+      "id": {
+        "attr": "href",
+        "absolute": true
+      },
+      "title": {
+        "attr": "title",
+        "fallbacks": [
+          {
+            "css": "img",
+            "attr": "alt"
+          },
+          {
+            "text": true
+          }
+        ]
+      },
+      "coverUrl": {
+        "css": "img",
+        "attr": "src",
+        "absolute": true,
+        "fallbacks": [
+          {
+            "css": "amp-img",
+            "attr": "src",
+            "absolute": true
+          }
+        ]
+      }
+    }
+  },
+  "detail": {
+    "request": {
+      "url": "{{id}}",
+      "format": "html"
+    },
+    "fields": {
+      "title": {
+        "css": "h1",
+        "fallbacks": [
+          {
+            "css": "title"
+          }
+        ]
+      },
+      "author": {
+        "css": "[class]",
+        "classContains": "author"
+      },
+      "coverUrl": {
+        "css": ".comics-detail img",
+        "attr": "src",
+        "absolute": true,
+        "excludeContains": [
+          "default_cover",
+          "placeholder"
+        ],
+        "fallbacks": [
+          {
+            "css": "img",
+            "attr": "src",
+            "attrRegex": {
+              "src": "zzxxv"
+            },
+            "absolute": true
+          },
+          {
+            "css": "meta[property=\"og:image\"]",
+            "attr": "content",
+            "absolute": true
+          }
+        ]
+      },
+      "description": {
+        "css": "[class]",
+        "classContains": "description",
+        "fallbacks": [
+          {
+            "css": "[class]",
+            "classContains": "desc"
+          },
+          {
+            "css": "meta[name=\"description\"]",
+            "attr": "content"
+          }
+        ]
+      },
+      "tags": {
+        "css": "[class]",
+        "classContains": "tag"
+      }
+    },
+    "chapters": {
+      "items": {
+        "container": {
+          "css": "div",
+          "classContainsAll": [
+            "switch-books",
+            "list"
+          ]
+        },
+        "css": "a.comics-chapters__item"
+      },
+      "fields": {
+        "id": {
+          "attr": "href",
+          "absolute": true
+        },
+        "title": {
+          "attr": "title",
+          "fallbacks": [
+            {
+              "text": true
+            }
+          ],
+          "default": "第{{index}}章"
+        }
+      }
+    }
+  },
+  "images": {
+    "request": {
+      "url": "{{id}}",
+      "format": "html"
+    },
+    "items": {
+      "css": "img[data-original]"
+    },
+    "fields": {
+      "url": {
+        "attr": "data-original",
+        "absolute": true,
+        "excludeContains": [
+          "placeholder"
+        ]
+      }
+    }
+  },
+  "speedTest": {
+    "request": {
+      "url": "{{base}}",
+      "format": "html",
+      "timeoutSeconds": 8,
+      "retries": 0
+    }
+  },
+  "categories": [
+    {
+      "id": "qihuan",
+      "name": "奇幻",
+      "url": "{{base}}category/tags/999",
+      "pageUrl": "{{base}}category/tags/999/page/{{page}}"
+    },
+    {
+      "id": "rexue",
+      "name": "热血",
+      "url": "{{base}}category/tags/1000",
+      "pageUrl": "{{base}}category/tags/1000/page/{{page}}"
+    },
+    {
+      "id": "xuanhuan",
+      "name": "玄幻",
+      "url": "{{base}}category/tags/1001",
+      "pageUrl": "{{base}}category/tags/1001/page/{{page}}"
+    },
+    {
+      "id": "chuanyue",
+      "name": "穿越",
+      "url": "{{base}}category/tags/1002",
+      "pageUrl": "{{base}}category/tags/1002/page/{{page}}"
+    },
+    {
+      "id": "shaonian",
+      "name": "少年",
+      "url": "{{base}}category/tags/1003",
+      "pageUrl": "{{base}}category/tags/1003/page/{{page}}"
+    },
+    {
+      "id": "xiuxian",
+      "name": "修仙",
+      "url": "{{base}}category/tags/1004",
+      "pageUrl": "{{base}}category/tags/1004/page/{{page}}"
+    },
+    {
+      "id": "maoxian",
+      "name": "冒险",
+      "url": "{{base}}category/tags/1008",
+      "pageUrl": "{{base}}category/tags/1008/page/{{page}}"
+    },
+    {
+      "id": "gufeng",
+      "name": "古风",
+      "url": "{{base}}category/tags/1011",
+      "pageUrl": "{{base}}category/tags/1011/page/{{page}}"
+    },
+    {
+      "id": "zhandou",
+      "name": "战斗",
+      "url": "{{base}}category/tags/1012",
+      "pageUrl": "{{base}}category/tags/1012/page/{{page}}"
+    },
+    {
+      "id": "wuxia",
+      "name": "武侠",
+      "url": "{{base}}category/tags/1013",
+      "pageUrl": "{{base}}category/tags/1013/page/{{page}}"
+    },
+    {
+      "id": "youxi",
+      "name": "游戏",
+      "url": "{{base}}category/tags/1015",
+      "pageUrl": "{{base}}category/tags/1015/page/{{page}}"
+    },
+    {
+      "id": "richang",
+      "name": "日常",
+      "url": "{{base}}category/tags/1016",
+      "pageUrl": "{{base}}category/tags/1016/page/{{page}}"
+    },
+    {
+      "id": "chunai",
+      "name": "纯爱",
+      "url": "{{base}}category/tags/1018",
+      "pageUrl": "{{base}}category/tags/1018/page/{{page}}"
+    },
+    {
+      "id": "kehuan",
+      "name": "科幻",
+      "url": "{{base}}category/tags/1022",
+      "pageUrl": "{{base}}category/tags/1022/page/{{page}}"
+    },
+    {
+      "id": "xuanyi",
+      "name": "悬疑",
+      "url": "{{base}}category/tags/1027",
+      "pageUrl": "{{base}}category/tags/1027/page/{{page}}"
+    },
+    {
+      "id": "tuili",
+      "name": "推理",
+      "url": "{{base}}category/tags/1028",
+      "pageUrl": "{{base}}category/tags/1028/page/{{page}}"
+    },
+    {
+      "id": "lianai",
+      "name": "恋爱",
+      "url": "{{base}}category/tags/1031",
+      "pageUrl": "{{base}}category/tags/1031/page/{{page}}"
+    },
+    {
+      "id": "gaoxiao",
+      "name": "搞笑",
+      "url": "{{base}}category/tags/996",
+      "pageUrl": "{{base}}category/tags/996/page/{{page}}"
+    },
+    {
+      "id": "juqing",
+      "name": "剧情",
+      "url": "{{base}}category/tags/998",
+      "pageUrl": "{{base}}category/tags/998/page/{{page}}"
+    }
+  ],
+  "category": {
+    "request": {
+      "url": "{{categoryUrl}}",
+      "format": "html",
+      "timeoutSeconds": 12,
+      "retries": 1
+    },
+    "items": {
+      "css": "a.comics-card__poster"
+    }
+  },
+  "home": {
+    "request": {
+      "url": "{{base}}category/",
+      "format": "html",
+      "timeoutSeconds": 12,
+      "retries": 1
+    },
+    "items": {
+      "css": "a.comics-card__poster"
+    }
+  }
+}

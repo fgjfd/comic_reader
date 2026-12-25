@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_skill/flutter_skill.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'core/services/update_service.dart';
+import 'core/sources/source_registry.dart';
+import 'core/utils/download_manager.dart';
 import 'core/themes/app_colors.dart';
 import 'core/themes/theme_controller.dart';
 import 'core/utils/app_config.dart';
@@ -35,6 +37,10 @@ Future<void> main() async {
   for (final path in config.importedFonts) {
     await registerImportedFont(path);
   }
+  // 加载内置站点脚本 + 用户导入的站点脚本（软件与站点规则分离）
+  await SourceRegistry.ensureLoaded();
+  // 恢复后台下载队列（上次退出时未完成的任务会自动继续，已下载图片跳过）
+  await DownloadManager.instance.init();
   runApp(const MyApp());
 }
 

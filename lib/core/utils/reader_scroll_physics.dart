@@ -1,4 +1,3 @@
-import 'package:flutter/physics.dart';
 import 'package:flutter/widgets.dart';
 import 'app_config.dart';
 
@@ -15,9 +14,11 @@ ReaderScrollPhysics defaultReaderPhysics() {
 /// 阅读器自定义滚动物理
 ///
 ///  - [speedRatio]：手指位移 → 内容位移倍率（滚动速度滑块，0.4~2.0）
-///  - [flingMultiplier]：松手惯性初速倍率（>1.0 滚得更远，1.0~1.5）
-///  - [friction]：Android 风格摩擦系数（0.008~0.015，越小滑行越远、曲线越平缓）
+///  - [flingMultiplier]：松手惯性初速倍率（默认 0.85，越小越快停住）
+///  - [friction]：Android 风格摩擦系数（默认 0.020，越大停止越快）
 ///
+/// 默认值参考主流漫画阅读器（Mihon/Tachiyomi、Kotatsu 的 Webtoon 阅读）：
+/// 跟手滚动、松手后短距离顺滑减速，不做无限漂移。
 /// 依据 Flutter ScrollPhysics 调用链实现：
 ///  拖拽 → applyPhysicsToUserOffset（灵敏度）
 ///  松手 → createBallisticSimulation（惯性曲线）
@@ -25,9 +26,12 @@ class ReaderScrollPhysics extends ScrollPhysics {
   const ReaderScrollPhysics({
     super.parent,
     this.speedRatio = 1.0,
-    this.flingMultiplier = 1.2,
-    this.friction = 0.012,
+    this.flingMultiplier = 0.85,
+    this.friction = 0.020,
   });
+
+  /// 限制单次甩动的最大初速度，避免用力一划飞出去很远
+  static const double maxReaderFlingVelocity = 5200.0;
 
   final double speedRatio;
   final double flingMultiplier;
@@ -63,7 +67,10 @@ class ReaderScrollPhysics extends ScrollPhysics {
     if (velocity.abs() < tolerance.velocity) {
       return null;
     }
-    final double v = velocity * flingMultiplier;
+    final double v = (velocity * flingMultiplier).clamp(
+      -maxReaderFlingVelocity,
+      maxReaderFlingVelocity,
+    );
     if (position.outOfRange) {
       return super.createBallisticSimulation(position, v);
     }

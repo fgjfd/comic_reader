@@ -1,18 +1,7 @@
-import java.io.FileInputStream
-import java.util.Properties
-
 plugins {
     id("com.android.application")
     id("kotlin-android")
     id("dev.flutter.flutter-gradle-plugin")
-}
-
-// 正式签名配置（android/key.properties 不提交到仓库）
-val keystoreProperties = Properties()
-val keystorePropertiesFile = rootProject.file("key.properties")
-val hasReleaseSigning = keystorePropertiesFile.exists()
-if (hasReleaseSigning) {
-    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
 android {
@@ -43,25 +32,10 @@ android {
         }
     }
 
-    signingConfigs {
-        if (hasReleaseSigning) {
-            create("release") {
-                keyAlias = keystoreProperties.getProperty("keyAlias")
-                keyPassword = keystoreProperties.getProperty("keyPassword")
-                storeFile = file(keystoreProperties.getProperty("storeFile"))
-                storePassword = keystoreProperties.getProperty("storePassword")
-            }
-        }
-    }
-
     buildTypes {
         release {
-            // 配置 android/key.properties 后使用正式签名；未配置时回退 debug（仅本地调试用）
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            // 普通打包：直接使用本机自动生成的 debug 签名，无需 keystore/key.properties
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -80,6 +54,12 @@ android {
                 "lib/x86_64/libpdfium.so",
             )
         }
+    }
+
+    // 发布构建跳过 Android Lint（本机 lint 分析易触发 Metaspace OOM，不影响打包）
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
     }
 }
 

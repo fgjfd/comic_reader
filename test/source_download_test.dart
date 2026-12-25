@@ -43,7 +43,22 @@ class _FakeSource implements ComicSource {
   };
 
   @override
+  List<SourceCategory> get categories => const [];
+
+  @override
   Future<List<SourceComicSummary>> search(String keyword) async => const [];
+
+  @override
+  Future<List<SourceComicSummary>> fetchCategory(
+    String categoryId, {
+    int page = 1,
+  }) async => const [];
+
+  @override
+  Future<List<SourceComicSummary>> fetchRecommendations() async => const [];
+
+  @override
+  Future<int?> measureLatency() async => null;
 
   @override
   Future<SourceComicDetail> getDetail(String comicId) async {

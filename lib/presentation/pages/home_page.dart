@@ -14,6 +14,7 @@ import '../widgets/pressable.dart';
 import '../../core/models/comic_model.dart';
 import '../../core/utils/comic_manager.dart';
 import '../../core/utils/app_config.dart';
+import '../../core/utils/download_manager.dart';
 import '../../core/utils/group_manager.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/themes/theme_controller.dart';
@@ -61,6 +62,9 @@ class _HomePageState extends State<HomePage> {
   /// 每本书是否已读完（按进度计算，读完的显示「已读完」角标）
   final Map<String, bool> _finishedMap = {};
 
+  /// 已完成的后台下载任务 id（变化时刷新书架）
+  final Set<String> _completedDownloadIds = {};
+
   @override
   void initState() {
     super.initState();
@@ -74,16 +78,36 @@ class _HomePageState extends State<HomePage> {
     _loadComics();
     // 监听全局主题变化，切换主题时立即刷新
     _themeController.addListener(_onThemeChanged);
+    _completedDownloadIds.addAll(
+      DownloadManager.instance.tasks
+          .where((t) => t.isCompleted)
+          .map((t) => t.id),
+    );
+    DownloadManager.instance.addListener(_onDownloadChanged);
   }
 
   @override
   void dispose() {
     _themeController.removeListener(_onThemeChanged);
+    DownloadManager.instance.removeListener(_onDownloadChanged);
     super.dispose();
   }
 
   void _onThemeChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _onDownloadChanged() {
+    final done = DownloadManager.instance.tasks
+        .where((t) => t.isCompleted)
+        .map((t) => t.id)
+        .toSet();
+    if (done.difference(_completedDownloadIds).isNotEmpty) {
+      _completedDownloadIds
+        ..clear()
+        ..addAll(done);
+      _loadComics();
+    }
   }
 
   Future<void> _loadComics() async {

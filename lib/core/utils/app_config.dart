@@ -7,6 +7,29 @@ import '../themes/app_colors.dart';
 
 enum ImportMode { progressive, allAtOnce }
 
+/// 触感震动样式（系统默认 / 不同节奏与力度）
+enum AppVibrationStyle { system, light, crisp, soft, strong, doubleTap }
+
+extension AppVibrationStyleInfo on AppVibrationStyle {
+  String get label => switch (this) {
+    AppVibrationStyle.system => '系统默认',
+    AppVibrationStyle.light => '轻点',
+    AppVibrationStyle.crisp => '清脆',
+    AppVibrationStyle.soft => '柔和',
+    AppVibrationStyle.strong => '强脉冲',
+    AppVibrationStyle.doubleTap => '双震',
+  };
+
+  String get description => switch (this) {
+    AppVibrationStyle.system => '跟随手机系统默认触感',
+    AppVibrationStyle.light => '短促轻微的一下',
+    AppVibrationStyle.crisp => '两次干净利落的轻震',
+    AppVibrationStyle.soft => '稍长但轻柔的触感',
+    AppVibrationStyle.strong => '单次有力的强脉冲',
+    AppVibrationStyle.doubleTap => '间隔明显的两下震动',
+  };
+}
+
 class AppConfig {
   static final AppConfig _instance = AppConfig._internal();
   factory AppConfig() => _instance;
@@ -19,11 +42,35 @@ class AppConfig {
   AppThemeMode _themeMode = AppThemeMode.light;
   AppThemeMode get themeMode => _themeMode;
 
-  /// 点击震动反馈开关（按钮/切换/切章等，默认开启）
-  bool _clickHapticsEnabled = true;
+  /// 点击震动反馈开关（按钮/切换/切章等，默认关闭）
+  bool _clickHapticsEnabled = false;
   bool get clickHapticsEnabled => _clickHapticsEnabled;
   Future<void> setClickHapticsEnabled(bool value) async {
     _clickHapticsEnabled = value;
+    await saveNow();
+  }
+
+  /// 震动样式（默认跟随系统；其他样式使用原生自定义波形）
+  AppVibrationStyle _vibrationStyle = AppVibrationStyle.system;
+  AppVibrationStyle get vibrationStyle => _vibrationStyle;
+  Future<void> setVibrationStyle(AppVibrationStyle value) async {
+    _vibrationStyle = value;
+    await saveNow();
+  }
+
+  /// 自定义震动样式强度（1~5，默认 3）
+  int _vibrationStrength = 3;
+  int get vibrationStrength => _vibrationStrength;
+  Future<void> setVibrationStrength(int value) async {
+    _vibrationStrength = value.clamp(1, 5);
+    await saveNow();
+  }
+
+  /// 下载线程数（同时下载图片数，1~8，默认双线程）
+  int _downloadThreads = 2;
+  int get downloadThreads => _downloadThreads;
+  Future<void> setDownloadThreads(int value) async {
+    _downloadThreads = value.clamp(1, 8);
     await saveNow();
   }
 
@@ -197,21 +244,24 @@ class AppConfig {
     await saveNow();
   }
 
-  /// 阅读器松手惯性滑行强度（0.5~1.5，默认 1.2；<1.0 减少惯性增加阻力）
-  double _scrollFlingMultiplier = 1.2;
+  /// 阅读器松手惯性滑行强度（0.5~1.5，默认 0.85；越小松手后越快停住）
+  double _scrollFlingMultiplier = 0.85;
   double get scrollFlingMultiplier => _scrollFlingMultiplier;
   Future<void> setScrollFlingMultiplier(double v) async {
-    _scrollFlingMultiplier = v;
+    _scrollFlingMultiplier = v.clamp(0.5, 1.5).toDouble();
     await saveNow();
   }
 
-  /// 阅读器滚动摩擦系数（0.008~0.015，默认 0.012；越小滑行越远曲线越平缓）
-  double _scrollFriction = 0.012;
+  /// 阅读器滚动摩擦系数（0.012~0.035，默认 0.020；越大滑行停止越快）
+  double _scrollFriction = 0.020;
   double get scrollFriction => _scrollFriction;
   Future<void> setScrollFriction(double v) async {
-    _scrollFriction = v;
+    _scrollFriction = v.clamp(0.012, 0.035).toDouble();
     await saveNow();
   }
+
+  /// 新版阅读惯性默认参数是否已应用（用于迁移旧配置里的过长滑行参数）
+  bool _scrollPhysicsTuned = true;
 
   /// TXT 拆分方式：true=按段落拆章，false=按行拆章
   bool _txtSplitByParagraph = true;
@@ -295,9 +345,39 @@ class AppConfig {
         final themeIndex = json['themeMode'] ?? AppThemeMode.light.index;
         _themeMode = AppThemeMode
             .values[themeIndex.clamp(0, AppThemeMode.values.length - 1)];
-        _clickHapticsEnabled = json['clickHapticsEnabled'] is bool
+        // 新版本默认关闭点击震动；仅当用户在新版中显式设置过才沿用其选择
+        final hapticsDefaultOffApplied =
+            json['hapticsDefaultOffVersion'] == 1;
+        _clickHapticsEnabled =
+            hapticsDefaultOffApplied && json['clickHapticsEnabled'] is bool
             ? json['clickHapticsEnabled'] as bool
-            : true;
+            : false;
+        final vibrationStyleRaw = json['vibrationStyle'];
+        if (vibrationStyleRaw is num) {
+          final index = vibrationStyleRaw.toInt();
+          _vibrationStyle = index >= 0 && index < AppVibrationStyle.values.length
+              ? AppVibrationStyle.values[index]
+              : AppVibrationStyle.system;
+        } else if (vibrationStyleRaw is String) {
+          _vibrationStyle = AppVibrationStyle.values.firstWhere(
+            (e) => e.name == vibrationStyleRaw,
+            orElse: () => AppVibrationStyle.system,
+          );
+        } else {
+          _vibrationStyle = AppVibrationStyle.system;
+        }
+        _vibrationStrength = _readIntInRange(
+          json['vibrationStrength'],
+          3,
+          1,
+          5,
+        );
+        _downloadThreads = _readIntInRange(
+          json['downloadThreads'],
+          2,
+          1,
+          8,
+        );
         _epubFontSize = (json['epubFontSize'] as num?)?.toDouble() ?? 17.0;
         _epubLineHeight = (json['epubLineHeight'] as num?)?.toDouble() ?? 1.6;
         _epubJustify = json['epubJustify'] ?? false;
@@ -368,11 +448,25 @@ class AppConfig {
             (json['swipeChapterVelocity'] as num?)?.toDouble() ?? 200;
         _pageSwitchResistance =
             (json['pageSwitchResistance'] as num?)?.toDouble() ?? 0.15;
+        final rawFling = (json['scrollFlingMultiplier'] as num?)?.toDouble();
+        final rawFriction = (json['scrollFriction'] as num?)?.toDouble();
         _scrollSpeedRatio =
             (json['scrollSpeedRatio'] as num?)?.toDouble() ?? 1.0;
-        _scrollFlingMultiplier =
-            (json['scrollFlingMultiplier'] as num?)?.toDouble() ?? 1.2;
-        _scrollFriction = (json['scrollFriction'] as num?)?.toDouble() ?? 0.012;
+        _scrollPhysicsTuned = json['scrollPhysicsTuned'] == true;
+        if (!_scrollPhysicsTuned) {
+          // 旧版本默认（1.2x 惯性 + 0.012 摩擦）滑行距离过长；
+          // 仅当用户仍在使用旧默认值时迁移到新的跟手配置，自定义值保留。
+          _scrollFlingMultiplier =
+              (rawFling == null || rawFling == 1.2) ? 0.85 : rawFling;
+          _scrollFriction =
+              (rawFriction == null || rawFriction == 0.012) ? 0.020 : rawFriction;
+          _scrollPhysicsTuned = true;
+        } else {
+          _scrollFlingMultiplier = rawFling ?? 0.85;
+          _scrollFriction = rawFriction ?? 0.020;
+        }
+        _scrollFlingMultiplier = _scrollFlingMultiplier.clamp(0.5, 1.5).toDouble();
+        _scrollFriction = _scrollFriction.clamp(0.012, 0.035).toDouble();
         _txtSplitByParagraph = json['txtSplitByParagraph'] ?? true;
         _txtParagraphsPerChapter =
             (json['txtParagraphsPerChapter'] as num?)?.toInt() ?? 60;
@@ -541,6 +635,10 @@ class AppConfig {
         'importMode': _importMode.index,
         'themeMode': _themeMode.index,
         'clickHapticsEnabled': _clickHapticsEnabled,
+        'hapticsDefaultOffVersion': 1,
+        'vibrationStyle': _vibrationStyle.name,
+        'vibrationStrength': _vibrationStrength,
+        'downloadThreads': _downloadThreads,
         'epubFontSize': _epubFontSize,
         'epubLineHeight': _epubLineHeight,
         'epubJustify': _epubJustify,
@@ -571,6 +669,7 @@ class AppConfig {
         'scrollSpeedRatio': _scrollSpeedRatio,
         'scrollFlingMultiplier': _scrollFlingMultiplier,
         'scrollFriction': _scrollFriction,
+        'scrollPhysicsTuned': true,
         'txtSplitByParagraph': _txtSplitByParagraph,
         'txtParagraphsPerChapter': _txtParagraphsPerChapter,
         'txtLinesPerChapter': _txtLinesPerChapter,

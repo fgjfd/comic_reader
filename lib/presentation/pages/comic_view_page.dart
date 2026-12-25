@@ -406,6 +406,8 @@ class _ComicViewPageState extends State<ComicViewPage> {
 
   /// 自动书签保存防抖 Timer（滑动停止 500ms 后保存）
   double _chapterSwipeDx = 0;
+  double _chapterSwipeDy = 0;
+  int? _chapterSwipePointer;
   Timer? _autoBookmarkDebounce;
 
   /// 保存任务是否在途（串行化，防止并发读改写乱序覆盖旧位置）
@@ -724,6 +726,33 @@ class _ComicViewPageState extends State<ComicViewPage> {
     );
   }
 
+  void _handleChapterSwipePointerUp() {
+    try {
+      if (!AppConfig().swipeChapterSwitch) return;
+      final dx = _chapterSwipeDx;
+      final dy = _chapterSwipeDy;
+      if (dx.abs() < AppConfig().swipeChapterVelocity) return;
+      // 只有明显横向滑动才切换章节，避免快速上下滑动被横向手势吃掉
+      if (dy.abs() > dx.abs() * 0.75) return;
+      if (dx < 0) {
+        final hasNext =
+            _currentChapterIndex < widget.comic!.chapters.length - 1;
+        if (hasNext) {
+          _jumpToGlobalImage(
+            _getGlobalImageIndex(_currentChapterIndex + 1, 0),
+          );
+        }
+      } else if (_currentChapterIndex > 0) {
+        _jumpToGlobalImage(
+          _getGlobalImageIndex(_currentChapterIndex - 1, 0),
+        );
+      }
+    } finally {
+      _chapterSwipeDx = 0;
+      _chapterSwipeDy = 0;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (widget.comic == null || _allImages.isEmpty) {
@@ -753,7 +782,39 @@ class _ComicViewPageState extends State<ComicViewPage> {
             if (isPaged)
               Positioned.fill(child: _buildPagedGallery(context, readingMode))
             else
-              NotificationListener<ScrollUpdateNotification>(
+              GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () {
+                  setState(() {
+                    _showAppBar = !_showAppBar;
+                  });
+                },
+                child: Listener(
+                  behavior: HitTestBehavior.translucent,
+                  onPointerDown: (event) {
+                    if (_chapterSwipePointer == null) {
+                      _chapterSwipePointer = event.pointer;
+                      _chapterSwipeDx = 0;
+                      _chapterSwipeDy = 0;
+                    }
+                  },
+                  onPointerMove: (event) {
+                    if (event.pointer != _chapterSwipePointer) return;
+                    _chapterSwipeDx += event.delta.dx;
+                    _chapterSwipeDy += event.delta.dy;
+                  },
+                  onPointerUp: (event) {
+                    if (event.pointer != _chapterSwipePointer) return;
+                    _chapterSwipePointer = null;
+                    _handleChapterSwipePointerUp();
+                  },
+                  onPointerCancel: (event) {
+                    if (event.pointer != _chapterSwipePointer) return;
+                    _chapterSwipePointer = null;
+                    _chapterSwipeDx = 0;
+                    _chapterSwipeDy = 0;
+                  },
+                  child: NotificationListener<ScrollUpdateNotification>(
                 // 真正滚动时自动隐藏 AppBar（点击不触发 ScrollUpdate，不影响切换）
                 onNotification: (notification) {
                   if (_showAppBar) {
@@ -865,44 +926,6 @@ class _ComicViewPageState extends State<ComicViewPage> {
                   },
                 ),
               ),
-            // 点击层（仅竖向模式）：点击空白区域切换顶栏/底栏显隐。
-            // 横向分页模式由 PhotoView onTapUp 处理，避免抢占缩放/拖动手势
-            if (!isPaged)
-              Positioned.fill(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  onTap: () {
-                    setState(() {
-                      _showAppBar = !_showAppBar;
-                    });
-                  },
-                  // 滑动切换章节：左滑下一章、右滑上一章（累计滑动距离达到阈值才切）
-                  onHorizontalDragUpdate: (details) {
-                    _chapterSwipeDx += details.delta.dx;
-                  },
-                  onHorizontalDragEnd: (details) {
-                    if (!AppConfig().swipeChapterSwitch) return;
-                    // 一次滑动的累计距离（不是速度）：快速小滑动不会误触
-                    final dist = _chapterSwipeDx;
-                    _chapterSwipeDx = 0;
-                    if (dist.abs() < AppConfig().swipeChapterVelocity) return;
-                    if (dist < 0) {
-                      final hasNext =
-                          _currentChapterIndex <
-                          widget.comic!.chapters.length - 1;
-                      if (hasNext) {
-                        _jumpToGlobalImage(
-                          _getGlobalImageIndex(_currentChapterIndex + 1, 0),
-                        );
-                      }
-                    } else {
-                      if (_currentChapterIndex > 0) {
-                        _jumpToGlobalImage(
-                          _getGlobalImageIndex(_currentChapterIndex - 1, 0),
-                        );
-                      }
-                    }
-                  },
                 ),
               ),
             // 顶层：浮动的标题栏，平移/淡出，不影响下方内容布局

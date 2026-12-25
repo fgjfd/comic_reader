@@ -23,49 +23,56 @@
     G社漫画 `gmh`、好多漫 `haoduoman`（章节图由 JS 动态解码，Flutter 端如需支持
     需接入 WebView/JS 运行时或逆向出对应解密算法）
 
-## 移植状态（Flutter 端）
+## 当前状态（Flutter 端）
 
-已移植并通过真实接口冒烟测试：
-- `ManwaSource`：漫蛙1–4（同一 API + AES-256-CBC）
-- `BaoziSource`：包子漫画（HTTP HTML；部分漫画详情页章节由站点动态加载时可能为空）
-- `CaigleSource`：拷贝漫画（HTTP SSR HTML）
-- `WmhSource`：漫画1234（移动 HTTP + JS 跳转跟随）
-- `FavcomicSource`：喜漫漫画（会员锁定 + `data-k` 密钥解包 + AES-128-CBC 图片解密）
-- `TencentSource` + `tencent_js_eval.dart`：腾讯动漫（nonce JS 表达式求值 + DATA 字符移位解码）
+已改为**软件与站点脚本分离**的可插拔架构（`assets/sources/*.json` + 通用引擎
+`lib/core/sources/script_source.dart`），只保留**无需登录且较可用**的站点，并全部通过真实接口冒烟：
 
-暂未移植（需要浏览器/JS 运行时或接口已失效）：
-- 菠萝包：详情页改版返回“页面找不到了”，章节图依赖浏览器网络拦截 `getPics`
-- 快看漫画：搜索为 JSON，但详情/章节图依赖执行 `window.__NUXT__` 表达式（或浏览器回退）
-- 小包子 / 哔哩哔哩漫画 / G社漫画 / 好多漫：页面 JS 解密或登录渲染
+- `manwa1.json` / `manwa2.json` / `manwa3.json`：漫蛙1 / 漫蛙2 / 漫蛙3，保留为独立源项（各自测速），
+  公开 API + AES-256-CBC 图片解密 + 分类浏览/首页推荐
+- `caigle.json`：拷贝漫画（公开 SSR HTML + 分类浏览/首页推荐）
+- `wmh.json`：漫画1234（移动公开 HTML + `location.replace` 跳转跟随 + 章节反转 + 分类/推荐）
 
-## 移植到本 App 的方式
+在线源页同时提供「全部源」并发聚合搜索（单站点 9 秒超时、先返回先显示、标题/作者去重）、
+内存搜索缓存（5 分钟）、HTTP keep-alive 复用，以及「站点测速」弹窗（显示各站毫秒延迟与最快站点）。
+下载改为全局后台队列（`lib/core/utils/download_manager.dart`）：首页横幅与「我的 → 下载管理」显示
+速度/剩余时间/进度，支持暂停、继续、重试、取消，任务持久化并在下次启动自动恢复、跳过已下载图片续传。
 
-Flutter 端抽象接口见 `lib/core/sources/comic_source.dart`，已移植源均实现该接口：
+已移除：
+- 喜漫 favcomic（需要登录 `REQUIRES_LOGIN=True`）
+- 腾讯动漫 tencent（需要登录 `REQUIRES_LOGIN=True`）
+- 包子漫画 baozi（部分漫画详情 SSR 章节为空，不稳定）
+- 菠萝包 / 快看 / 小包子 / B站 / G社 / 好多漫（详情或章节图依赖浏览器 JS/登录，无法稳定直连）
 
-1. **搜索**：`GET https://www.manwacx.cc/api/search?keyword=...`
-2. **详情/章节**：`GET /api/comic/{id}` + `GET /api/comic/{id}/chapters`（按 `sortId` 升序）
-3. **章节图片**：`GET /api/comic/image/{cid}?page=1&page_size=100`（分页，取 `data.images`）
-4. **图片下载**：带 `Referer: https://www.manwacx.cc/` 和桌面 UA；图片可能是明文，
-   也可能是 AES-256-CBC 加密（前 16 字节为 IV；密钥为
-   `0B6666A0-BB59-1381-B746-a0E4C9AC` 的 UTF-8 字节，PKCS7 填充），解密后为
-   WebP/JPEG/PNG；封面同样适用此规则。
-5. **下载到书架**：按现有本地漫画目录结构保存到
-   `应用文档目录/comics/<书名>/...`，生成 `Comic/Chapter/ComicImage` 并交给
-   `ComicManager.addComic` 入库，随后复用现有 `ComicDetailPage` / `ComicViewPage`
-   离线阅读（支持现有缩放、色彩增强、进度与书签）。
-6. **限制**：`isVip=true` 或 `coin>0` 的章节标记为锁定，默认不下载；
-   仅读取公开页面/公开章节，不绕过登录或付费限制。
+脚本格式详见 `PLUGIN_SCRIPT_FORMAT.md`：支持从手机导入 JSON 后进行 schema 校验、
+自动识别 `id`/`name` 并保存到应用文档目录 `sources/`，同 id 覆盖内置脚本。
 
-## 其它站点扩展建议
+## 内置站点脚本要点
 
-- HTML 站点（包子、拷贝、漫画1234 等）：可用 `http` + `html`（CSS 选择器）或
-  `xml`/XPath 包按 `CRAWLER_GUIDE.md` 的规则解析；章节必须以完整「章节目录」
-  为准，不要混入「最新章节」区域。
-- 防盗链图片：`Image.network` 或 `http.get` 需携带对应 `Referer`；
-  若需长期在线看，可加本地磁盘 LRU 缓存/下载队列。
-- Cookie/登录站点：后续可增加 Cookie 输入与本地加密存储（原项目仅保存在本机）。
-- 浏览器解密站点（B站、小包子、G社、好多漫）：需 WebView + JS 执行环境或
-  单独逆向解密算法，复杂度与维护成本更高，建议作为后续独立迭代。
+- **漫蛙1/2/3 `manwa1..3`**：`GET /api/search?keyword=` → `GET /api/comic/{id}` + `/chapters`
+  （按 `sortId` 升序）→ `GET /api/comic/image/{cid}?page=1&page_size=100`。
+  分类：`POST /api/cate/{tag}`（JSON 请求体，含 `page.page/pageSize`），首页推荐取「热血」分类首屏。
+  图片需带 `Referer: https://www.manwacx.cc/`；图片/封面可能是明文或 AES-256-CBC
+  （前 16 字节为 IV，密钥为 `0B6666A0-BB59-1381-B746-a0E4C9AC` 的 UTF-8 字节，PKCS7，
+  解密后为 WebP/JPEG/PNG）；`isVip=true` 或 `coin>0` 标记锁定。
+- **拷贝漫画 `caigle`**：`/search/{kw}.html` 的 `a.comics-card__poster` → 详情
+  `h1` / `.comics-detail img` 封面 / `div.switch-books.list a.comics-chapters__item`
+  → 章节 `img.lazy-read` / `img[data-original]` 的 `data-original`。
+  分类：`/category/tags/{tag}`（翻页 `/page/{{page}}`）；首页推荐：`/category/`。
+- **漫画1234 `wmh`**：`/search?key=` → 详情标题 `h2#mintWorkTitle` / 封面
+  `img.mint-work-cover` → 完整目录（新式 `/comic/{id}.html` 页面为倒序，需反转）
+  → 章节页跟随 `location.replace(...)` 跳转 → 排除 `data-mint-comic-cover` 元数据封面后取章节图。
+  分类：`/category/tags/{tag}`（翻页 `/page/{{page}}`）；首页推荐：站点首页卡片。
+  请求超时约 30s（较快超时偶发失败）。
+- **后台下载到书架**：按本地漫画目录结构保存到 `comics/<书名>/`，生成 `Comic/Chapter/ComicImage`
+  并交给 `ComicManager.addComic` 入库；未完成任务持久化在 `download_tasks.json`，重启后自动继续并跳过已有图片。
+
+## 扩展新站点（脚本方式）
+
+- 内置脚本：在 `assets/sources/` 新增 `<id>.json`，并在 `SourceRegistry.builtinScriptNames` 登记。
+- 用户脚本：手机导入 JSON 即可，无需重新发版。
+- 仅保留无需登录、公开可访问的页面/接口；不要绕过付费/登录限制；章节必须取完整目录，
+  避免混入“最新章节”区域。
 
 ## 合规提示
 

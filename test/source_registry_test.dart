@@ -3,7 +3,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:comic/core/sources/source_registry.dart';
 
 void main() {
-  test('source registry entries are valid and unique', () {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('source registry entries are valid and unique', () async {
+    await SourceRegistry.ensureLoaded(force: true);
     final sources = SourceRegistry.all;
     expect(sources, isNotEmpty);
     final ids = <String>{};
@@ -23,17 +26,7 @@ void main() {
     }
     expect(
       sources.map((s) => s.id),
-      containsAll(<String>[
-        'manwa1',
-        'manwa2',
-        'manwa3',
-        'manwa4',
-        'baozi',
-        'caigle',
-        'wmh',
-        'favcomic',
-        'tencent',
-      ]),
+      unorderedEquals(<String>['manwa1', 'manwa2', 'manwa3', 'caigle', 'wmh']),
     );
   });
 }

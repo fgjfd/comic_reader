@@ -1,12 +1,15 @@
 ﻿import 'package:flutter/material.dart';
 import '../../core/themes/theme_controller.dart';
 import '../../core/themes/app_colors.dart';
+import '../../core/utils/app_config.dart';
 import '../widgets/font_settings_dialog.dart';
 import '../widgets/pressable.dart';
+import 'download_settings_page.dart';
 import 'reading_preferences_page.dart';
 import 'txt_settings_page.dart';
 import 'gesture_settings_page.dart';
 import 'theme_settings_page.dart';
+import 'vibration_settings_page.dart';
 
 /// 偏好页：主题颜色 / 字体设置 / 阅读偏好 的统一入口
 class PreferencesPage extends StatefulWidget {
@@ -148,6 +151,33 @@ class _PreferencesPageState extends State<PreferencesPage> {
                           builder: (context) => const ReadingPreferencesPage(),
                         ),
                       );
+                    },
+                  ),
+                  _buildMenuItem(
+                    icon: Icons.vibration_rounded,
+                    title: '震动',
+                    subtitle: '点击震动开关 / 震动样式 / 强度调节',
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => const VibrationSettingsPage(),
+                        ),
+                      );
+                    },
+                  ),
+                  _buildMenuItem(
+                    icon: Icons.download_for_offline_outlined,
+                    title: '下载设置',
+                    subtitle: '多线程下载 · 当前 ${AppConfig().downloadThreads} 线程（默认双线程）',
+                    onTap: () async {
+                      await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => const DownloadSettingsPage(),
+                        ),
+                      );
+                      if (mounted) setState(() {});
                     },
                   ),
                   _buildMenuItem(

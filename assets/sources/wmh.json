@@ -1,0 +1,478 @@
+{
+  "schema": 1,
+  "id": "wmh",
+  "name": "漫画1234",
+  "baseUrl": "http://m.wmh1234.com/",
+  "imageReferer": "http://m.wmh1234.com/",
+  "timeoutSeconds": 30,
+  "retries": 2,
+  "headers": {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9",
+    "Referer": "http://m.wmh1234.com/"
+  },
+  "imageHeaders": {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
+    "Referer": "http://m.wmh1234.com/"
+  },
+  "search": {
+    "request": {
+      "url": "{{base}}search?key={{keywordUrl}}",
+      "format": "html",
+      "timeoutSeconds": 15,
+      "retries": 1
+    },
+    "items": {
+      "css": "a[href]",
+      "hrefRegexAny": [
+        "/comic/\\d+\\.html$",
+        "/manhua/.*"
+      ],
+      "hrefNotRegex": [
+        "/manhua/(theme|area|tag|category)"
+      ]
+    },
+    "fields": {
+      "id": {
+        "attr": "href",
+        "absolute": true
+      },
+      "title": {
+        "fallbacks": [
+          {
+            "css": "img",
+            "attr": "alt",
+            "skipValues": [
+              "logo",
+              "LOGO",
+              "广告"
+            ]
+          },
+          {
+            "attr": "title"
+          },
+          {
+            "text": true
+          }
+        ],
+        "removePrefixRegex": "^(?:▶\\s*)+",
+        "splitRegex": "\\s+(?:连载中|已完结|完结|第\\d+话)",
+        "skipValues": [
+          "广告",
+          "广告位",
+          "开始阅读",
+          "继续阅读"
+        ],
+        "rejectRegex": "^(?:广告位?|开始阅读|继续阅读)$"
+      },
+      "coverUrl": {
+        "css": "img",
+        "attrs": [
+          "data-src",
+          "data-original",
+          "data-lazy-src",
+          "src"
+        ],
+        "absolute": true,
+        "excludeContains": [
+          "placeholder",
+          "blank.gif",
+          "spacer",
+          "logo",
+          "avatar",
+          "ad.",
+          "data:image",
+          "/ad/",
+          "monotag",
+          "g-mh-lite",
+          "g-mh-900",
+          "18mh-900"
+        ]
+      }
+    }
+  },
+  "detail": {
+    "request": {
+      "url": "{{id}}",
+      "format": "html"
+    },
+    "fields": {
+      "title": {
+        "css": "h1",
+        "skipValues": [
+          "作品详情",
+          "漫画详情"
+        ],
+        "fallbacks": [
+          {
+            "css": "h2",
+            "skipValues": [
+              "作品详情",
+              "漫画详情"
+            ]
+          },
+          {
+            "css": "title",
+            "removeRegex": "\\s*[-_|]\\s*漫画1234.*$",
+            "skipValues": [
+              "作品详情",
+              "漫画详情"
+            ]
+          }
+        ],
+        "default": "漫画"
+      },
+      "author": {
+        "css": "[class]",
+        "classContains": "author"
+      },
+      "coverUrl": {
+        "css": "img.mint-work-cover",
+        "attrs": [
+          "src",
+          "data-src",
+          "data-original",
+          "data-lazy-src"
+        ],
+        "absolute": true,
+        "fallbacks": [
+          {
+            "css": "meta[property=\"og:image\"]",
+            "attr": "content",
+            "absolute": true
+          },
+          {
+            "css": "[class]",
+            "classContains": "cover",
+            "attrs": [
+              "src",
+              "data-src",
+              "data-original",
+              "data-lazy-src"
+            ],
+            "absolute": true,
+            "excludeContains": [
+              "placeholder",
+              "blank.gif",
+              "spacer",
+              "logo",
+              "avatar",
+              "ad.",
+              "data:image",
+              "/ad/",
+              "monotag",
+              "g-mh-lite",
+              "g-mh-900",
+              "18mh-900"
+            ]
+          }
+        ]
+      },
+      "description": {
+        "css": "[class]",
+        "classContains": "description",
+        "fallbacks": [
+          {
+            "css": "[class]",
+            "classContains": "intro"
+          }
+        ]
+      }
+    },
+    "chapters": {
+      "items": {
+        "css": "a[href]",
+        "textNotIn": [
+          "开始阅读",
+          "继续阅读",
+          "从头开始阅读"
+        ],
+        "hrefRegexAny": [
+          "/go/",
+          "/comic/\\d+/\\d+\\.html$"
+        ]
+      },
+      "fields": {
+        "id": {
+          "attr": "href",
+          "absolute": true
+        },
+        "title": {
+          "attr": "title",
+          "fallbacks": [
+            {
+              "attr": "aria-label"
+            },
+            {
+              "text": true
+            }
+          ],
+          "default": "第{{index}}章"
+        }
+      },
+      "reverseWhenDetailUrlMatches": "/comic/\\d+\\.html$"
+    }
+  },
+  "images": {
+    "request": {
+      "url": "{{id}}",
+      "format": "html"
+    },
+    "followRedirect": {
+      "regex": "location\\.replace\\(\\s*[\"']([^\"']+)",
+      "maxHops": 3
+    },
+    "items": {
+      "css": "img",
+      "attrNotExists": [
+        "data-mint-comic-cover"
+      ]
+    },
+    "fields": {
+      "url": {
+        "attrs": [
+          "data-src",
+          "data-original",
+          "data-lazy-src",
+          "src"
+        ],
+        "absolute": true,
+        "excludeContains": [
+          "/upload/",
+          "placeholder",
+          "/template/",
+          "blank.gif",
+          "spacer",
+          "logo",
+          "avatar",
+          "ad.",
+          "data:image",
+          "/ad/",
+          "monotag",
+          "g-mh-lite",
+          "g-mh-900",
+          "18mh-900"
+        ]
+      }
+    }
+  },
+  "speedTest": {
+    "request": {
+      "url": "{{base}}",
+      "format": "html",
+      "timeoutSeconds": 12,
+      "retries": 0
+    }
+  },
+  "categories": [
+    {
+      "id": "rexue",
+      "name": "热血",
+      "url": "{{base}}category/tags/6",
+      "pageUrl": "{{base}}category/tags/6/page/{{page}}"
+    },
+    {
+      "id": "xuanhuan",
+      "name": "玄幻",
+      "url": "{{base}}category/tags/10",
+      "pageUrl": "{{base}}category/tags/10/page/{{page}}"
+    },
+    {
+      "id": "lianai",
+      "name": "恋爱",
+      "url": "{{base}}category/tags/17",
+      "pageUrl": "{{base}}category/tags/17/page/{{page}}"
+    },
+    {
+      "id": "gaoxiao",
+      "name": "搞笑",
+      "url": "{{base}}category/tags/13",
+      "pageUrl": "{{base}}category/tags/13/page/{{page}}"
+    },
+    {
+      "id": "dushi",
+      "name": "都市",
+      "url": "{{base}}category/tags/31",
+      "pageUrl": "{{base}}category/tags/31/page/{{page}}"
+    },
+    {
+      "id": "kehuan",
+      "name": "科幻",
+      "url": "{{base}}category/tags/8",
+      "pageUrl": "{{base}}category/tags/8/page/{{page}}"
+    },
+    {
+      "id": "qihuan",
+      "name": "奇幻",
+      "url": "{{base}}category/tags/96",
+      "pageUrl": "{{base}}category/tags/96/page/{{page}}"
+    },
+    {
+      "id": "maoxian",
+      "name": "冒险",
+      "url": "{{base}}category/tags/7",
+      "pageUrl": "{{base}}category/tags/7/page/{{page}}"
+    },
+    {
+      "id": "xiaoyuan",
+      "name": "校园",
+      "url": "{{base}}category/tags/11",
+      "pageUrl": "{{base}}category/tags/11/page/{{page}}"
+    },
+    {
+      "id": "gufeng",
+      "name": "古风",
+      "url": "{{base}}category/tags/28",
+      "pageUrl": "{{base}}category/tags/28/page/{{page}}"
+    },
+    {
+      "id": "juqing",
+      "name": "剧情",
+      "url": "{{base}}category/tags/84",
+      "pageUrl": "{{base}}category/tags/84/page/{{page}}"
+    },
+    {
+      "id": "xuanyi",
+      "name": "悬疑",
+      "url": "{{base}}category/tags/18",
+      "pageUrl": "{{base}}category/tags/18/page/{{page}}"
+    },
+    {
+      "id": "chuanyue",
+      "name": "穿越",
+      "url": "{{base}}category/tags/14",
+      "pageUrl": "{{base}}category/tags/14/page/{{page}}"
+    },
+    {
+      "id": "kongbu",
+      "name": "恐怖",
+      "url": "{{base}}category/tags/19",
+      "pageUrl": "{{base}}category/tags/19/page/{{page}}"
+    },
+    {
+      "id": "wuxia",
+      "name": "武侠",
+      "url": "{{base}}category/tags/66",
+      "pageUrl": "{{base}}category/tags/66/page/{{page}}"
+    },
+    {
+      "id": "lingyi",
+      "name": "灵异",
+      "url": "{{base}}category/tags/26",
+      "pageUrl": "{{base}}category/tags/26/page/{{page}}"
+    },
+    {
+      "id": "danvzhu",
+      "name": "大女主",
+      "url": "{{base}}category/tags/172",
+      "pageUrl": "{{base}}category/tags/172/page/{{page}}"
+    },
+    {
+      "id": "baihe",
+      "name": "百合",
+      "url": "{{base}}category/tags/27",
+      "pageUrl": "{{base}}category/tags/27/page/{{page}}"
+    },
+    {
+      "id": "tuili",
+      "name": "推理",
+      "url": "{{base}}category/tags/112",
+      "pageUrl": "{{base}}category/tags/112/page/{{page}}"
+    },
+    {
+      "id": "zhandou",
+      "name": "战斗",
+      "url": "{{base}}category/tags/107",
+      "pageUrl": "{{base}}category/tags/107/page/{{page}}"
+    },
+    {
+      "id": "zhiyu",
+      "name": "治愈",
+      "url": "{{base}}category/tags/67",
+      "pageUrl": "{{base}}category/tags/67/page/{{page}}"
+    },
+    {
+      "id": "chongsheng",
+      "name": "重生",
+      "url": "{{base}}category/tags/171",
+      "pageUrl": "{{base}}category/tags/171/page/{{page}}"
+    },
+    {
+      "id": "xitong",
+      "name": "系统",
+      "url": "{{base}}category/tags/173",
+      "pageUrl": "{{base}}category/tags/173/page/{{page}}"
+    },
+    {
+      "id": "zongcai",
+      "name": "总裁",
+      "url": "{{base}}category/tags/170",
+      "pageUrl": "{{base}}category/tags/170/page/{{page}}"
+    },
+    {
+      "id": "bazong",
+      "name": "霸总",
+      "url": "{{base}}category/tags/9",
+      "pageUrl": "{{base}}category/tags/9/page/{{page}}"
+    },
+    {
+      "id": "xiuxian",
+      "name": "修仙",
+      "url": "{{base}}category/tags/178",
+      "pageUrl": "{{base}}category/tags/178/page/{{page}}"
+    },
+    {
+      "id": "danmei",
+      "name": "耽美",
+      "url": "{{base}}category/tags/16",
+      "pageUrl": "{{base}}category/tags/16/page/{{page}}"
+    },
+    {
+      "id": "riman",
+      "name": "日漫",
+      "url": "{{base}}category/tags/240",
+      "pageUrl": "{{base}}category/tags/240/page/{{page}}"
+    },
+    {
+      "id": "guoman",
+      "name": "国漫",
+      "url": "{{base}}category/tags/257",
+      "pageUrl": "{{base}}category/tags/257/page/{{page}}"
+    },
+    {
+      "id": "hanman",
+      "name": "韩漫",
+      "url": "{{base}}category/tags/209",
+      "pageUrl": "{{base}}category/tags/209/page/{{page}}"
+    }
+  ],
+  "category": {
+    "request": {
+      "url": "{{categoryUrl}}",
+      "format": "html",
+      "timeoutSeconds": 15,
+      "retries": 1
+    },
+    "items": {
+      "css": "a[href]",
+      "hrefRegexAny": [
+        "/comic/\\d+\\.html$"
+      ]
+    }
+  },
+  "home": {
+    "request": {
+      "url": "{{base}}",
+      "format": "html",
+      "timeoutSeconds": 15,
+      "retries": 1
+    },
+    "items": {
+      "css": "a[href]",
+      "hrefRegexAny": [
+        "/comic/\\d+\\.html$"
+      ]
+    }
+  }
+}

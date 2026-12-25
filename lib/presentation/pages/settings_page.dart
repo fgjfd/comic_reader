@@ -28,9 +28,8 @@ class _SettingsPageState extends State<SettingsPage> {
   int _importThreads = 2;
   String _appVersion = '';
   bool _checkingUpdate = false;
-  bool _clickHapticsEnabled = true;
 
-  String get _displayVersion => _appVersion.isEmpty ? '1.22.0' : _appVersion;
+  String get _displayVersion => _appVersion.isEmpty ? '1.20.0' : _appVersion;
 
   @override
   void initState() {
@@ -102,7 +101,6 @@ class _SettingsPageState extends State<SettingsPage> {
       _importMode = appConfig.importMode;
       _epubPrefetchChapters = appConfig.epubPrefetchChapters;
       _importThreads = appConfig.importThreads;
-      _clickHapticsEnabled = appConfig.clickHapticsEnabled;
     });
   }
 
@@ -511,33 +509,6 @@ class _SettingsPageState extends State<SettingsPage> {
                     },
                   ),
                 ],
-              ),
-            ),
-            // 点击震动开关
-            Container(
-              color: c.cardBackground,
-              margin: const EdgeInsets.only(bottom: 10),
-              child: SwitchListTile(
-                title: Text(
-                  '点击震动',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w500,
-                    color: c.primaryText,
-                  ),
-                ),
-                subtitle: Text(
-                  '按钮点击、切换页面、切章等操作的轻微震动反馈',
-                  style: TextStyle(color: c.secondaryText),
-                ),
-                value: _clickHapticsEnabled,
-                activeThumbColor: c.accent,
-                onChanged: (value) async {
-                  setState(() {
-                    _clickHapticsEnabled = value;
-                  });
-                  await appConfig.setClickHapticsEnabled(value);
-                },
               ),
             ),
             // 版本号显示（便于确认安装的是否为新版）

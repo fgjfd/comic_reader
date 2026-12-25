@@ -1,13 +1,11 @@
-import 'dart:async';
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/sources/comic_source.dart';
-import '../../core/sources/source_downloader.dart';
+import '../../core/utils/download_manager.dart';
 import '../../core/themes/app_colors.dart';
 import '../../core/themes/theme_controller.dart';
-import 'comic_detail_page.dart';
+import 'download_manager_page.dart';
 import 'source_reader_page.dart';
 
 /// 在线源封面加载组件：通过 [ComicSource.fetchImageBytes] 获取（并解密）图片，
@@ -164,10 +162,6 @@ class SourceDetailPage extends StatefulWidget {
 
 class _SourceDetailPageState extends State<SourceDetailPage> {
   final ThemeController _themeController = ThemeController();
-  final ValueNotifier<String> _progressMessage = ValueNotifier('正在准备下载…');
-  final ValueNotifier<String> _progressCounts = ValueNotifier('0 / 0 章');
-  final ValueNotifier<double> _progressValue = ValueNotifier(0.0);
-
   SourceComicDetail? _detail;
   bool _loading = true;
   String? _error;
@@ -186,9 +180,6 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
   @override
   void dispose() {
     _themeController.removeListener(_onThemeChanged);
-    _progressMessage.dispose();
-    _progressCounts.dispose();
-    _progressValue.dispose();
     super.dispose();
   }
 
@@ -427,7 +418,7 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
           child: Text(
-            '点击章节可在线阅读；勾选章节可批量下载。',
+            '点击章节在线阅读；下载在后台运行，可到「我的 → 下载管理」查看速度与剩余时间。',
             style: TextStyle(fontSize: 12.5, height: 1.4, color: c.secondaryText),
           ),
         ),
@@ -447,7 +438,7 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
                     )
                   : const Icon(Icons.download_rounded),
               label: Text(
-                _downloading ? '正在下载…' : '下载全本（$unlocked 章）',
+                _downloading ? '正在加入下载…' : '后台下载全本（$unlocked 章）',
                 style: const TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w600,
@@ -455,6 +446,28 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
               ),
               style: FilledButton.styleFrom(
                 minimumSize: const Size.fromHeight(48),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+          child: SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: _downloading || unlocked == 0
+                  ? null
+                  : () => _openRangeDownload(detail),
+              icon: const Icon(Icons.format_list_numbered_rounded, size: 19),
+              label: const Text(
+                '按章节范围下载',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+              ),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(46),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
                 ),
@@ -837,13 +850,33 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
     );
   }
 
+  Future<void> _openRangeDownload(SourceComicDetail detail) async {
+    if (_downloading) return;
+    final ranged = await showDialog<List<SourceChapter>>(
+      context: context,
+      builder: (_) => _ChapterRangeDownloadDialog(detail: detail),
+    );
+    if (!mounted || ranged == null || ranged.isEmpty) return;
+    final unlocked = ranged.where((ch) => !ch.locked).length;
+    if (unlocked == 0) return;
+    final target = SourceComicDetail(
+      id: detail.id,
+      title: detail.title,
+      author: detail.author,
+      coverUrl: detail.coverUrl,
+      description: detail.description,
+      tags: detail.tags,
+      chapters: ranged,
+    );
+    await _startDownload(target);
+  }
+
   Future<void> _startDownload(SourceComicDetail targetDetail) async {
     if (_downloading) return;
-
-    final totalUnlocked = targetDetail.chapters
+    final unlockedChapters = targetDetail.chapters
         .where((ch) => !ch.locked)
-        .length;
-    if (totalUnlocked == 0) {
+        .toList();
+    if (unlockedChapters.isEmpty) {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('没有可下载的公开章节')));
@@ -851,153 +884,51 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
     }
 
     FocusScope.of(context).unfocus();
-    setState(() {
-      _downloading = true;
-    });
-    _progressMessage.value = '正在准备下载…';
-    _progressCounts.value = '0 / $totalUnlocked 章';
-    _progressValue.value = 0.0;
-
-    final dialogColors = _themeController.colors;
-    final rootNavigator = Navigator.of(context, rootNavigator: true);
-    var dialogClosed = false;
-
-    unawaited(
-      showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (dialogContext) {
-          return PopScope(
-            canPop: false,
-            child: AlertDialog(
-              backgroundColor: dialogColors.cardBackground,
-              title: Text(
-                '下载公开章节',
-                style: TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w600,
-                  color: dialogColors.primaryText,
-                ),
-              ),
-              content: SizedBox(
-                width: 280,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    ValueListenableBuilder<double>(
-                      valueListenable: _progressValue,
-                      builder: (context, value, _) {
-                        return ClipRRect(
-                          borderRadius: BorderRadius.circular(4),
-                          child: LinearProgressIndicator(
-                            value: value.clamp(0.0, 1.0).toDouble(),
-                            minHeight: 6,
-                            backgroundColor: dialogColors.iconBackground,
-                            color: dialogColors.accent,
-                          ),
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 14),
-                    ValueListenableBuilder<String>(
-                      valueListenable: _progressCounts,
-                      builder: (context, counts, _) {
-                        return Text(
-                          counts,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: dialogColors.primaryText,
-                          ),
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 6),
-                    ValueListenableBuilder<String>(
-                      valueListenable: _progressMessage,
-                      builder: (context, message, _) {
-                        return Text(
-                          message,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: dialogColors.secondaryText,
-                          ),
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      '仅下载公开章节，请保持应用在前台直到完成。',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: dialogColors.secondaryText,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-
-    void closeDialog() {
-      if (dialogClosed) return;
-      dialogClosed = true;
-      if (mounted) {
-        try {
-          rootNavigator.pop();
-        } catch (_) {}
-      }
-    }
-
+    setState(() => _downloading = true);
     try {
-      final result = await SourceDownloadService.downloadToLibrary(
-        widget.source,
-        targetDetail,
-        onProgress: (done, total, message) {
-          _progressMessage.value = message;
-          _progressCounts.value = '$done / $total 章';
-          _progressValue.value = total > 0
-              ? (done / total).clamp(0.0, 1.0).toDouble()
-              : 0.0;
-        },
+      final task = await DownloadManager.instance.enqueue(
+        source: widget.source,
+        detail: targetDetail,
+        // 传入完整范围（含锁定章节），由下载队列跳过并统计锁定的章节数
+        chapters: targetDetail.chapters,
       );
-      closeDialog();
       if (!mounted) return;
       setState(() {
         _downloading = false;
         _selectedChapterIds.clear();
       });
-      final errorPart = result.errors.isNotEmpty
-          ? '，失败 ${result.errors.length} 项'
-          : '';
-      ScaffoldMessenger.of(context).showSnackBar(
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      final snackController = messenger.showSnackBar(
         SnackBar(
-          content: Text(
-            '已下载到书架：《${result.comic.name}》'
-            '（${result.downloadedChapters} 章，跳过锁定 ${result.skippedLockedChapters} 章$errorPart）',
+          duration: const Duration(seconds: 3),
+          content: Text('已加入后台下载：${task.title}（${task.totalChapters} 章）'),
+          action: SnackBarAction(
+            label: '查看下载',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const DownloadManagerPage(),
+                ),
+              );
+            },
           ),
         ),
       );
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (_) => ComicDetailPage(comic: result.comic)),
-      );
-    } catch (e) {
-      closeDialog();
-      if (!mounted) return;
-      setState(() {
-        _downloading = false;
+      // 系统无障碍/自动化环境下带操作按钮的 SnackBar 可能不会自动消失，
+      // 这里强制 3 秒后关闭，避免一直挡住底部导航。
+      Future<void>.delayed(const Duration(seconds: 3), () {
+        try {
+          snackController.close();
+        } catch (_) {}
       });
-      final message = _errorMessage(e);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _downloading = false);
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(SnackBar(content: Text('下载失败：$message')));
+      ).showSnackBar(SnackBar(content: Text('加入下载失败：${_errorMessage(e)}')));
     }
   }
 
@@ -1007,5 +938,230 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
       return text.substring('Exception: '.length);
     }
     return text;
+  }
+}
+
+/// 章节范围下载弹窗：按章节列表序号输入起始/结束章节
+class _ChapterRangeDownloadDialog extends StatefulWidget {
+  final SourceComicDetail detail;
+
+  const _ChapterRangeDownloadDialog({required this.detail});
+
+  @override
+  State<_ChapterRangeDownloadDialog> createState() =>
+      _ChapterRangeDownloadDialogState();
+}
+
+class _ChapterRangeDownloadDialogState
+    extends State<_ChapterRangeDownloadDialog> {
+  late final TextEditingController _startController;
+  late final TextEditingController _endController;
+
+  @override
+  void initState() {
+    super.initState();
+    final total = widget.detail.chapters.length;
+    _startController = TextEditingController(text: total > 0 ? '1' : '');
+    _endController = TextEditingController(text: total > 0 ? '$total' : '');
+  }
+
+  @override
+  void dispose() {
+    _startController.dispose();
+    _endController.dispose();
+    super.dispose();
+  }
+
+  List<SourceChapter> _currentRange() {
+    final chapters = widget.detail.chapters;
+    final total = chapters.length;
+    final start = int.tryParse(_startController.text.trim());
+    final end = int.tryParse(_endController.text.trim());
+    if (total == 0 ||
+        start == null ||
+        end == null ||
+        start < 1 ||
+        end < 1 ||
+        start > total ||
+        end > total ||
+        start > end) {
+      return const [];
+    }
+    return chapters.sublist(start - 1, end);
+  }
+
+  String? _validationError(int total) {
+    if (total == 0) return '当前漫画没有章节';
+    final start = int.tryParse(_startController.text.trim());
+    final end = int.tryParse(_endController.text.trim());
+    if (start == null || end == null) return '请输入起始和结束章节序号';
+    if (start < 1 || start > total || end < 1 || end > total) {
+      return '请输入 1 ~ $total 之间的章节序号';
+    }
+    if (start > end) return '起始章节不能大于结束章节';
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = ThemeController().colors;
+    final total = widget.detail.chapters.length;
+    final range = _currentRange();
+    final error = _validationError(total);
+    final unlocked = range.where((ch) => !ch.locked).toList();
+    final lockedCount = range.length - unlocked.length;
+    final canDownload = error == null && unlocked.isNotEmpty;
+    final effectiveError = error ??
+        (unlocked.isEmpty ? '该范围内没有可下载的公开章节' : null);
+
+    return AlertDialog(
+      backgroundColor: c.cardBackground,
+      titlePadding: const EdgeInsets.fromLTRB(20, 18, 16, 4),
+      contentPadding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+      actionsPadding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+      title: Row(
+        children: [
+          Icon(Icons.format_list_numbered_rounded, size: 21, color: c.accent),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '按章节范围下载',
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+                color: c.primaryText,
+              ),
+            ),
+          ),
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '共 $total 章。输入章节列表中的起止序号，范围内的公开章节会加入后台下载，锁定章节自动跳过。',
+              style: TextStyle(fontSize: 12.5, height: 1.5, color: c.secondaryText),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _startController,
+                    keyboardType: TextInputType.number,
+                    textInputAction: TextInputAction.next,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    textAlign: TextAlign.center,
+                    onChanged: (_) => setState(() {}),
+                    decoration: const InputDecoration(
+                      labelText: '起始章节',
+                      hintText: '1',
+                      prefixText: '第 ',
+                      suffixText: ' 章',
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Text(
+                    '至',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: c.secondaryText,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: TextField(
+                    controller: _endController,
+                    keyboardType: TextInputType.number,
+                    textInputAction: TextInputAction.done,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    textAlign: TextAlign.center,
+                    onChanged: (_) => setState(() {}),
+                    onSubmitted: (_) {
+                      if (canDownload) {
+                        Navigator.of(context).pop(range);
+                      }
+                    },
+                    decoration: const InputDecoration(
+                      labelText: '结束章节',
+                      hintText: '10',
+                      prefixText: '第 ',
+                      suffixText: ' 章',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: effectiveError == null
+                    ? c.accent.withValues(alpha: 0.10)
+                    : const Color(0xFFD84A4A).withValues(alpha: 0.09),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: effectiveError == null
+                      ? c.accent.withValues(alpha: 0.22)
+                      : const Color(0xFFD84A4A).withValues(alpha: 0.25),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    effectiveError ??
+                        '将下载 ${unlocked.length} 章公开章节'
+                            '${lockedCount > 0 ? '，跳过 $lockedCount 章锁定章节' : ''}',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: effectiveError == null
+                          ? c.accent
+                          : const Color(0xFFD84A4A),
+                    ),
+                  ),
+                  if (effectiveError == null && range.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      '${range.first.title}  ~  ${range.last.title}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        height: 1.35,
+                        color: c.secondaryText,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text('取消', style: TextStyle(color: c.secondaryText)),
+        ),
+        FilledButton(
+          onPressed: canDownload
+              ? () => Navigator.of(context).pop(range)
+              : null,
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(0, 42),
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+          ),
+          child: const Text('加入后台下载'),
+        ),
+      ],
+    );
   }
 }

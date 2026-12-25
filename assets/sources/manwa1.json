@@ -1,0 +1,388 @@
+{
+    "schema":  1,
+    "id":  "manwa1",
+    "name":  "漫蛙1",
+    "baseUrl":  "https://www.manwacx.cc/",
+    "imageReferer":  "https://www.manwacx.cc/",
+    "timeoutSeconds":  20,
+    "retries":  2,
+    "headers":  {
+                    "User-Agent":  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
+                    "Accept":  "application/json, text/plain, */*",
+                    "Referer":  "https://www.manwacx.cc/"
+                },
+    "imageHeaders":  {
+                         "User-Agent":  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
+                         "Referer":  "https://www.manwacx.cc/"
+                     },
+    "imageDecrypt":  {
+                         "type":  "aes-cbc",
+                         "keyUtf8":  "0B6666A0-BB59-1381-B746-a0E4C9AC",
+                         "plainPassThrough":  true,
+                         "ivLength":  16
+                     },
+    "speedTest":  {
+                      "request":  {
+                                      "url":  "{{base}}api/search?keyword=3D",
+                                      "format":  "json",
+                                      "timeoutSeconds":  8,
+                                      "retries":  0
+                                  }
+                  },
+    "categories":  [
+                       {
+                           "id":  "rexue",
+                           "name":  "热血",
+                           "tag":  "hotblooded"
+                       },
+                       {
+                           "id":  "xuanhuan",
+                           "name":  "玄幻",
+                           "tag":  "xuanhuan"
+                       },
+                       {
+                           "id":  "lianai",
+                           "name":  "恋爱",
+                           "tag":  "romance"
+                       },
+                       {
+                           "id":  "maoxian",
+                           "name":  "冒险",
+                           "tag":  "adventure"
+                       },
+                       {
+                           "id":  "gufeng",
+                           "name":  "古风",
+                           "tag":  "historical"
+                       },
+                       {
+                           "id":  "dushi",
+                           "name":  "都市",
+                           "tag":  "urban"
+                       },
+                       {
+                           "id":  "chuanyue",
+                           "name":  "穿越",
+                           "tag":  "transmigration"
+                       },
+                       {
+                           "id":  "qihuan",
+                           "name":  "奇幻",
+                           "tag":  "fantasy"
+                       },
+                       {
+                           "id":  "gaoxiao",
+                           "name":  "搞笑",
+                           "tag":  "comedy"
+                       },
+                       {
+                           "id":  "shaonan",
+                           "name":  "少年",
+                           "tag":  "shounen"
+                       },
+                       {
+                           "id":  "zhandou",
+                           "name":  "战斗",
+                           "tag":  "action"
+                       },
+                       {
+                           "id":  "chongsheng",
+                           "name":  "重生",
+                           "tag":  "rebirth"
+                       },
+                       {
+                           "id":  "nixi",
+                           "name":  "逆袭",
+                           "tag":  "counterattack"
+                       },
+                       {
+                           "id":  "baoxiao",
+                           "name":  "爆笑",
+                           "tag":  "hilarious"
+                       },
+                       {
+                           "id":  "shaonian",
+                           "name":  "少年向",
+                           "tag":  "youth"
+                       },
+                       {
+                           "id":  "hougong",
+                           "name":  "后宫",
+                           "tag":  "harem"
+                       },
+                       {
+                           "id":  "xitong",
+                           "name":  "系统",
+                           "tag":  "system"
+                       },
+                       {
+                           "id":  "bl",
+                           "name":  "BL",
+                           "tag":  "bl"
+                       },
+                       {
+                           "id":  "hanman",
+                           "name":  "韩漫",
+                           "tag":  "manhwa"
+                       },
+                       {
+                           "id":  "taiwan",
+                           "name":  "台湾",
+                           "tag":  "taiwanver"
+                       }
+                   ],
+    "search":  {
+                   "request":  {
+                                   "url":  "{{base}}api/search?keyword={{keywordUrl}}",
+                                   "format":  "json",
+                                   "timeoutSeconds":  12,
+                                   "retries":  1
+                               },
+                   "items":  "data.list",
+                   "fields":  {
+                                  "id":  {
+                                             "path":  "id"
+                                         },
+                                  "title":  {
+                                                "path":  "title",
+                                                "fallbacks":  [
+                                                                  {
+                                                                      "path":  "name"
+                                                                  },
+                                                                  {
+                                                                      "path":  "alias"
+                                                                  }
+                                                              ],
+                                                "default":  "漫画"
+                                            },
+                                  "author":  {
+                                                 "path":  "author"
+                                             },
+                                  "coverUrl":  {
+                                                   "path":  "cover",
+                                                   "absolute":  true,
+                                                   "fallbacks":  [
+                                                                     {
+                                                                         "path":  "cover_url"
+                                                                     },
+                                                                     {
+                                                                         "path":  "pic"
+                                                                     }
+                                                                 ]
+                                               },
+                                  "description":  {
+                                                      "path":  "intro",
+                                                      "fallbacks":  [
+                                                                        {
+                                                                            "path":  "description"
+                                                                        }
+                                                                    ]
+                                                  },
+                                  "tags":  {
+                                               "path":  "tags"
+                                           }
+                              }
+               },
+    "category":  {
+                     "request":  {
+                                     "url":  "{{base}}api/cate/{{categoryTag}}",
+                                     "method":  "POST",
+                                     "format":  "json",
+                                     "timeoutSeconds":  15,
+                                     "retries":  1,
+                                     "body":  {
+                                                  "page":  {
+                                                               "page":  "{{page}}",
+                                                               "pageSize":  36
+                                                           },
+                                                  "category":  "comic",
+                                                  "sort":  0,
+                                                  "comic":  {
+                                                                "status":  -1,
+                                                                "day":  0,
+                                                                "tag":  "",
+                                                                "level":  0,
+                                                                "areaId":  0
+                                                            },
+                                                  "video":  {
+                                                                "year":  0,
+                                                                "typeId":  0,
+                                                                "typeId1":  0,
+                                                                "area":  "",
+                                                                "lang":  "",
+                                                                "status":  -1,
+                                                                "day":  0,
+                                                                "level":  0
+                                                            },
+                                                  "novel":  {
+                                                                "status":  -1,
+                                                                "day":  0,
+                                                                "sortId":  0,
+                                                                "level":  0
+                                                            }
+                                              }
+                                 },
+                     "items":  "data.list",
+                     "fields":  {
+                                    "id":  {
+                                               "path":  "url",
+                                               "fallbacks":  [
+                                                                 {
+                                                                     "path":  "id"
+                                                                 }
+                                                             ],
+                                               "regex":  "/comic/(\\d+)",
+                                               "regexGroup":  1
+                                           },
+                                    "title":  {
+                                                  "path":  "title",
+                                                  "fallbacks":  [
+                                                                    {
+                                                                        "path":  "name"
+                                                                    },
+                                                                    {
+                                                                        "path":  "alias"
+                                                                    }
+                                                                ],
+                                                  "default":  "漫画"
+                                              },
+                                    "author":  {
+                                                   "path":  "author"
+                                               },
+                                    "coverUrl":  {
+                                                     "path":  "pic",
+                                                     "fallbacks":  [
+                                                                       {
+                                                                           "path":  "cover"
+                                                                       },
+                                                                       {
+                                                                           "path":  "cover_url"
+                                                                       }
+                                                                   ],
+                                                     "absolute":  true
+                                                 },
+                                    "description":  {
+                                                        "path":  "intro",
+                                                        "fallbacks":  [
+                                                                          {
+                                                                              "path":  "description"
+                                                                          }
+                                                                      ]
+                                                    },
+                                    "tags":  {
+                                                 "path":  "tags"
+                                             }
+                                }
+                 },
+    "detail":  {
+                   "infoRequest":  {
+                                       "url":  "{{base}}api/comic/{{id}}",
+                                       "format":  "json"
+                                   },
+                   "chaptersRequest":  {
+                                           "url":  "{{base}}api/comic/{{id}}/chapters",
+                                           "format":  "json",
+                                           "timeoutSeconds":  15,
+                                           "retries":  1
+                                       },
+                   "fields":  {
+                                  "title":  {
+                                                "path":  "data.title",
+                                                "fallbacks":  [
+                                                                  {
+                                                                      "path":  "data.name"
+                                                                  },
+                                                                  {
+                                                                      "path":  "data.alias"
+                                                                  }
+                                                              ],
+                                                "default":  "漫画"
+                                            },
+                                  "author":  {
+                                                 "path":  "data.author"
+                                             },
+                                  "coverUrl":  {
+                                                   "path":  "data.cover",
+                                                   "absolute":  true,
+                                                   "fallbacks":  [
+                                                                     {
+                                                                         "path":  "data.cover_url"
+                                                                     }
+                                                                 ]
+                                               },
+                                  "description":  {
+                                                      "path":  "data.intro",
+                                                      "fallbacks":  [
+                                                                        {
+                                                                            "path":  "data.description"
+                                                                        }
+                                                                    ]
+                                                  },
+                                  "tags":  {
+                                               "path":  "data.tags"
+                                           }
+                              },
+                   "chapters":  {
+                                    "items":  "data.list",
+                                    "fields":  {
+                                                   "id":  {
+                                                              "path":  "id"
+                                                          },
+                                                   "title":  {
+                                                                 "path":  "title",
+                                                                 "fallbacks":  [
+                                                                                   {
+                                                                                       "path":  "name"
+                                                                                   }
+                                                                               ],
+                                                                 "default":  "第{{index}}话"
+                                                             },
+                                                   "locked":  {
+                                                                  "any":  [
+                                                                              {
+                                                                                  "path":  "isVip",
+                                                                                  "truthy":  true
+                                                                              },
+                                                                              {
+                                                                                  "path":  "coin",
+                                                                                  "greaterThan":  0
+                                                                              }
+                                                                          ]
+                                                              },
+                                                   "imageCount":  {
+                                                                      "path":  "picCount"
+                                                                  }
+                                               },
+                                    "sort":  {
+                                                 "path":  "sortId",
+                                                 "order":  "asc"
+                                             }
+                                }
+               },
+    "images":  {
+                   "request":  {
+                                   "url":  "{{base}}api/comic/image/{{id}}?page={{page}}\u0026page_size=100",
+                                   "format":  "json"
+                               },
+                   "items":  "data.images",
+                   "fields":  {
+                                  "url":  {
+                                              "path":  "url",
+                                              "absolute":  true
+                                          },
+                                  "width":  {
+                                                "path":  "width"
+                                            },
+                                  "height":  {
+                                                 "path":  "height"
+                                             }
+                              },
+                   "pagination":  {
+                                      "totalPagesPath":  "data.pagination.total_pages",
+                                      "maxPages":  200
+                                  }
+               },
+    "imageHostFallbacks":  [
+                               "https://tu.mwzu.cc"
+                           ]
+}
