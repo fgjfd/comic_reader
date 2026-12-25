@@ -650,11 +650,8 @@ class DownloadManager extends ChangeNotifier {
       _fail(task, errors.isEmpty ? '没有可下载的公开章节' : errors.first);
       return;
     }
-    if (errors.isNotEmpty) {
-      _fail(task, errors.join('；'));
-      return;
-    }
 
+    // 部分章节失败时仍将成功章节加入书架，避免整本被单个异常章节拖垮
     try {
       final comic = await _buildComic(task, comicDir);
       if (comic == null) {
@@ -667,7 +664,10 @@ class DownloadManager extends ChangeNotifier {
       } catch (_) {}
       await manager.addComic(comic);
       task.status = DownloadTaskStatus.completed;
-      task.statusMessage = '已完成，已加入书架';
+      task.statusMessage = errors.isEmpty
+          ? '已完成，已加入书架'
+          : '已完成（${errors.length} 项异常），已加入书架';
+      task.error = errors.isEmpty ? null : errors.join('；');
       task.speedBytesPerSec = 0;
       task.etaSeconds = 0;
       task.currentChapterTotal = 0;

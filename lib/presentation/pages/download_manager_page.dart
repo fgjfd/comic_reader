@@ -226,10 +226,14 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
       DownloadTaskStatus.paused => const Color(0xFFD98A1F),
       DownloadTaskStatus.queued => c.secondaryText,
     };
+    final completedHasWarning = task.status == DownloadTaskStatus.completed &&
+        (task.error?.isNotEmpty ?? false);
     final statusText = switch (task.status) {
       DownloadTaskStatus.downloading => task.statusMessage,
       DownloadTaskStatus.paused => '已暂停',
-      DownloadTaskStatus.completed => '已完成 · 已加入书架',
+      DownloadTaskStatus.completed => completedHasWarning
+          ? '已完成（部分章节异常）· 已加入书架'
+          : '已完成 · 已加入书架',
       DownloadTaskStatus.failed => task.error ?? '下载失败',
       DownloadTaskStatus.queued => '排队中',
     };
@@ -396,6 +400,19 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
             '${task.skippedLockedChapters > 0 ? ' · 跳过锁定 ${task.skippedLockedChapters} 章' : ''}',
             style: TextStyle(fontSize: 11.5, color: c.secondaryText),
           ),
+          if (completedHasWarning) ...[
+            const SizedBox(height: 4),
+            Text(
+              '异常：${task.error}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                height: 1.35,
+                color: const Color(0xFFD98A1F),
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           Row(
             children: [
