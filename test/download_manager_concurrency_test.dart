@@ -257,16 +257,21 @@ void main() {
 
     for (final task in [a, b, c, d]) {
       expect(task.error, isNull);
-      expect(
-        Directory(
-          '${tempRoot.path}${Platform.pathSeparator}comics'
-          '${Platform.pathSeparator}${task.comicDirName}'
-          '${Platform.pathSeparator}chapters'
-          '${Platform.pathSeparator}001',
-        ).existsSync(),
-        isTrue,
-        reason: '任务 ${task.title} 应下载到独立目录',
+      final chaptersDir = Directory(
+        '${tempRoot.path}${Platform.pathSeparator}comics'
+        '${Platform.pathSeparator}${task.comicDirName}'
+        '${Platform.pathSeparator}chapters',
       );
+      final hasChapterFiles =
+          chaptersDir.existsSync() &&
+          chaptersDir
+              .listSync(recursive: true)
+              .any(
+                (entity) =>
+                    entity is File &&
+                    entity.path.toLowerCase().endsWith('.jpg'),
+              );
+      expect(hasChapterFiles, isTrue, reason: '任务 ${task.title} 应下载到独立目录');
     }
     final cm = ComicManager();
     await cm.loadComics();

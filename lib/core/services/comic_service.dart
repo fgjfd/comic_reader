@@ -128,6 +128,9 @@ class ComicService {
       originalChapterCount: comic.originalChapterCount,
       type: comic.type,
       coverImagePath: comic.coverImagePath,
+      sourceId: comic.sourceId,
+      sourceComicId: comic.sourceComicId,
+      sourceName: comic.sourceName,
     );
     comics[comicIndex] = newComic;
 

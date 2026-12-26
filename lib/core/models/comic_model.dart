@@ -15,6 +15,11 @@ class Comic {
   /// 内容类型：'comic' = 漫画（图片章节），'epub' = 电子书（文本章节）
   final String type;
 
+  /// 在线下载来源信息（仅下载生成的漫画有值；本地导入/电子书为 null）
+  final String? sourceId;
+  final String? sourceComicId;
+  final String? sourceName;
+
   /// 构造函数
   Comic(
     this.name,
@@ -22,6 +27,9 @@ class Comic {
     int? originalChapterCount,
     this.coverImagePath,
     this.type = 'comic',
+    this.sourceId,
+    this.sourceComicId,
+    this.sourceName,
   }) : originalChapterCount = originalChapterCount ?? chapters.length;
 
   /// 是否为电子书（含 TXT 纯文本，复用同一套阅读/书签/进度能力）
@@ -49,6 +57,9 @@ class Comic {
       originalChapterCount: json['originalChapterCount'] ?? chapters.length,
       coverImagePath: json['coverImagePath'],
       type: json['type'] ?? 'comic',
+      sourceId: json['sourceId']?.toString(),
+      sourceComicId: json['sourceComicId']?.toString(),
+      sourceName: json['sourceName']?.toString(),
     );
   }
 
@@ -60,6 +71,9 @@ class Comic {
       'originalChapterCount': originalChapterCount,
       'coverImagePath': coverImagePath,
       'type': type,
+      if (sourceId != null) 'sourceId': sourceId,
+      if (sourceComicId != null) 'sourceComicId': sourceComicId,
+      if (sourceName != null) 'sourceName': sourceName,
     };
   }
 }
@@ -130,8 +144,17 @@ class Chapter {
   /// 章节标题（电子书从 NCX/HTML 提取，漫画可为空）
   final String? title;
 
+  /// 在线下载章节 ID（用于增量合并/覆盖同章节；本地导入为 null）
+  final String? sourceChapterId;
+
   /// 构造函数
-  Chapter(this.number, this.path, this.images, {this.title});
+  Chapter(
+    this.number,
+    this.path,
+    this.images, {
+    this.title,
+    this.sourceChapterId,
+  });
 
   /// 从 JSON 映射创建 Chapter 对象
   factory Chapter.fromJson(Map<String, dynamic> json) {
@@ -142,6 +165,7 @@ class Chapter {
           .map((imgJson) => ComicImage.fromJson(imgJson))
           .toList(),
       title: json['title'],
+      sourceChapterId: json['sourceChapterId']?.toString(),
     );
   }
 
@@ -152,6 +176,7 @@ class Chapter {
       'path': path,
       'images': images.map((img) => img.toJson()).toList(),
       'title': title,
+      if (sourceChapterId != null) 'sourceChapterId': sourceChapterId,
     };
   }
 }

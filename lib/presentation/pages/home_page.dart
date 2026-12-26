@@ -64,6 +64,7 @@ class _HomePageState extends State<HomePage> {
 
   /// 已完成的后台下载任务 id（变化时刷新书架）
   final Set<String> _completedDownloadIds = {};
+  int _seenLibraryRevision = 0;
 
   @override
   void initState() {
@@ -83,6 +84,7 @@ class _HomePageState extends State<HomePage> {
           .where((t) => t.isCompleted)
           .map((t) => t.id),
     );
+    _seenLibraryRevision = DownloadManager.instance.libraryRevision;
     DownloadManager.instance.addListener(_onDownloadChanged);
   }
 
@@ -98,11 +100,16 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _onDownloadChanged() {
+    final revision = DownloadManager.instance.libraryRevision;
+    final libraryChanged = revision != _seenLibraryRevision;
+    if (libraryChanged) {
+      _seenLibraryRevision = revision;
+    }
     final done = DownloadManager.instance.tasks
         .where((t) => t.isCompleted)
         .map((t) => t.id)
         .toSet();
-    if (done.difference(_completedDownloadIds).isNotEmpty) {
+    if (libraryChanged || done.difference(_completedDownloadIds).isNotEmpty) {
       _completedDownloadIds
         ..clear()
         ..addAll(done);
@@ -400,14 +407,10 @@ class _HomePageState extends State<HomePage> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
         decoration: BoxDecoration(
-          color: selected
-              ? c.accent.withValues(alpha: 0.15)
-              : c.cardBackground,
+          color: selected ? c.accent.withValues(alpha: 0.15) : c.cardBackground,
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: selected
-                ? c.accent.withValues(alpha: 0.4)
-                : c.divider,
+            color: selected ? c.accent.withValues(alpha: 0.4) : c.divider,
             width: 1,
           ),
         ),
@@ -741,9 +744,7 @@ class _HomePageState extends State<HomePage> {
               onPressed: () async {
                 await Navigator.push(
                   context,
-                  MaterialPageRoute(
-                    builder: (_) => const SourceSearchPage(),
-                  ),
+                  MaterialPageRoute(builder: (_) => const SourceSearchPage()),
                 );
                 if (!mounted) return;
                 await _loadComics();

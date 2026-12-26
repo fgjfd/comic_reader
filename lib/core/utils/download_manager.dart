@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -21,33 +22,54 @@ enum DownloadTaskStatus { queued, downloading, paused, completed, failed }
 class DownloadChapterTask {
   final String id;
   final String title;
+
+  /// 旧版本地顺序号（新任务仍写入，兼容旧目录）
   final int index;
+
+  /// 源站章节原始序号（用于书架章节号、跳章与缺失章节间隔）
+  final int sourceIndex;
+
+  /// 稳定章节目录名（基于源章节 ID 哈希；旧任务为空走历史目录）
+  final String? dirKey;
   final int imageCount;
   bool done;
+
+  /// 本次任务是否需要原子替换已有章节（下载到临时目录，成功后覆盖旧目录）
+  bool replaceExisting;
 
   DownloadChapterTask({
     required this.id,
     required this.title,
     required this.index,
+    int? sourceIndex,
+    this.dirKey,
     required this.imageCount,
     this.done = false,
-  });
+    this.replaceExisting = false,
+  }) : sourceIndex = sourceIndex ?? index;
 
   Map<String, dynamic> toJson() => {
     'id': id,
     'title': title,
     'index': index,
+    'sourceIndex': sourceIndex,
+    'dirKey': dirKey,
     'imageCount': imageCount,
     'done': done,
+    'replaceExisting': replaceExisting,
   };
 
   factory DownloadChapterTask.fromJson(Map<String, dynamic> json) {
+    final index = (json['index'] as num?)?.toInt() ?? 0;
     return DownloadChapterTask(
       id: json['id']?.toString() ?? '',
       title: json['title']?.toString() ?? '',
-      index: (json['index'] as num?)?.toInt() ?? 0,
+      index: index,
+      sourceIndex: (json['sourceIndex'] as num?)?.toInt() ?? index,
+      dirKey: json['dirKey']?.toString(),
       imageCount: (json['imageCount'] as num?)?.toInt() ?? 0,
       done: json['done'] == true,
+      replaceExisting: json['replaceExisting'] == true,
     );
   }
 }
@@ -63,6 +85,12 @@ class DownloadTask {
   final String coverUrl;
   final String comicDirName;
   final int skippedLockedChapters;
+
+  /// 源站完整章节总数（用于书架显示“共 X 章 / Y 章可用”）
+  final int sourceTotalChapters;
+
+  /// 是否拥有整个漫画目录（true=新书；false=合并到已有书架漫画，取消时不能删原书）
+  final bool ownsComicDir;
   final List<DownloadChapterTask> chapters;
   final DateTime createdAt;
 
@@ -95,6 +123,8 @@ class DownloadTask {
     required this.coverUrl,
     required this.comicDirName,
     required this.skippedLockedChapters,
+    this.sourceTotalChapters = 0,
+    this.ownsComicDir = true,
     required this.chapters,
     required this.createdAt,
     required this.updatedAt,
@@ -140,6 +170,8 @@ class DownloadTask {
     'coverUrl': coverUrl,
     'comicDirName': comicDirName,
     'skippedLockedChapters': skippedLockedChapters,
+    'sourceTotalChapters': sourceTotalChapters,
+    'ownsComicDir': ownsComicDir,
     'chapters': chapters.map((c) => c.toJson()).toList(),
     'status': status.name,
     'downloadedImages': downloadedImages,
@@ -187,6 +219,8 @@ class DownloadTask {
       comicDirName: json['comicDirName']?.toString() ?? '',
       skippedLockedChapters:
           (json['skippedLockedChapters'] as num?)?.toInt() ?? 0,
+      sourceTotalChapters: (json['sourceTotalChapters'] as num?)?.toInt() ?? 0,
+      ownsComicDir: json['ownsComicDir'] != false,
       chapters: chapters,
       createdAt: created,
       updatedAt: updated,
@@ -212,6 +246,9 @@ class DownloadManager extends ChangeNotifier {
   /// 同时下载的任务数上限；超出的任务按加入顺序排队。
   static const int maxConcurrentTasks = 3;
 
+  /// 新书首批入库所需的成功章节数（不足时下载完整任务后入库）。
+  static const int firstBatchChapters = 10;
+
   final List<DownloadTask> _tasks = [];
   final Set<String> _cancelRequested = {};
   final Set<String> _threadSwitchRequested = {};
@@ -224,9 +261,35 @@ class DownloadManager extends ChangeNotifier {
 
   bool _initialized = false;
   bool _pumping = false;
+  int _libraryRevision = 0;
   Timer? _ticker;
+  Timer? _comicSaveTimer;
   File? _taskFile;
   Directory? _comicsDir;
+
+  /// 书架下载内容变更计数（首页监听后刷新书架）
+  int get libraryRevision => _libraryRevision;
+
+  /// 查找已有的下载漫画：优先同源同漫画 ID，其次同名下载漫画。
+  /// 本地导入漫画没有 sourceId，不会参与匹配。
+  Future<Comic?> findExistingComic({
+    required String sourceId,
+    required String comicId,
+    String? title,
+  }) async {
+    final manager = ComicManager();
+    try {
+      final exact = await manager.findDownloadedComic(
+        sourceId: sourceId,
+        comicId: comicId,
+      );
+      if (exact != null) return exact;
+      if (title != null && title.trim().isNotEmpty) {
+        return await manager.findSameNameDownloadedComic(title);
+      }
+    } catch (_) {}
+    return null;
+  }
 
   List<DownloadTask> get tasks => List<DownloadTask>.unmodifiable(_tasks);
 
@@ -331,10 +394,13 @@ class DownloadManager extends ChangeNotifier {
 
   /// 添加任务到下载队列末尾；已在进行中的任务不会被暂停。
   /// 同时最多运行 [maxConcurrentTasks] 个任务，其余按顺序排队。
+  /// [mergeComicName] 非空且匹配当前源/漫画时合并到已有书架漫画。
   Future<DownloadTask> enqueue({
     required ComicSource source,
     required SourceComicDetail detail,
     required List<SourceChapter> chapters,
+    String? mergeComicName,
+    int? sourceTotalChapters,
   }) async {
     await init();
     final manager = ComicManager();
@@ -348,17 +414,45 @@ class DownloadManager extends ChangeNotifier {
     );
     if (!await comicsDir.exists()) await comicsDir.create(recursive: true);
 
-    final existingNames = <String>{
-      ...manager.comics.map((c) => c.name),
-      ..._tasks.map((t) => t.comicDirName),
-    };
-    final baseName = _sanitizeComicName(detail.title);
-    final comicName = _chooseUniqueName(
-      baseName,
-      existingNames,
-      comicsDir,
-      source.name,
-    );
+    Comic? existingTarget;
+    final targetName = mergeComicName?.trim() ?? '';
+    if (targetName.isNotEmpty) {
+      for (final comic in manager.comics) {
+        if (comic.name == targetName &&
+            comic.type == 'comic' &&
+            comic.sourceId != null &&
+            comic.sourceComicId != null) {
+          existingTarget = comic;
+          break;
+        }
+      }
+    }
+
+    String comicName;
+    if (existingTarget != null) {
+      comicName = existingTarget.name;
+    } else {
+      final existingNames = <String>{
+        ...manager.comics.map((c) => c.name),
+        ..._tasks.map((t) => t.comicDirName),
+      };
+      final baseName = _sanitizeComicName(detail.title);
+      comicName = _chooseUniqueName(
+        baseName,
+        existingNames,
+        comicsDir,
+        source.name,
+      );
+    }
+    final existingChapterIds =
+        existingTarget?.chapters
+            .map((chapter) => chapter.sourceChapterId)
+            .whereType<String>()
+            .toSet() ??
+        const <String>{};
+    final existingChapterNumbers =
+        existingTarget?.chapters.map((chapter) => chapter.number).toSet() ??
+        const <int>{};
     final unlocked = chapters.where((c) => !c.locked).toList();
     final planned = unlocked.fold<int>(
       0,
@@ -375,16 +469,33 @@ class DownloadManager extends ChangeNotifier {
       coverUrl: detail.coverUrl,
       comicDirName: comicName,
       skippedLockedChapters: chapters.length - unlocked.length,
+      sourceTotalChapters:
+          sourceTotalChapters != null && sourceTotalChapters > 0
+          ? sourceTotalChapters
+          : (detail.chapters.isNotEmpty
+                ? detail.chapters.length
+                : unlocked.length),
+      ownsComicDir: existingTarget == null,
       chapters: [
         for (var i = 0; i < unlocked.length; i++)
-          DownloadChapterTask(
-            id: unlocked[i].id,
-            title: unlocked[i].title.trim().isEmpty
-                ? '第 ${i + 1} 话'
-                : unlocked[i].title.trim(),
-            index: i + 1,
-            imageCount: unlocked[i].imageCount,
-          ),
+          () {
+            final sourceIndex = unlocked[i].index > 0
+                ? unlocked[i].index
+                : i + 1;
+            return DownloadChapterTask(
+              id: unlocked[i].id,
+              title: unlocked[i].title.trim().isEmpty
+                  ? '第 $sourceIndex 话'
+                  : unlocked[i].title.trim(),
+              index: i + 1,
+              sourceIndex: sourceIndex,
+              dirKey: _chapterDirKey(unlocked[i].id),
+              imageCount: unlocked[i].imageCount,
+              replaceExisting:
+                  existingChapterIds.contains(unlocked[i].id) ||
+                  existingChapterNumbers.contains(sourceIndex),
+            );
+          }(),
       ],
       createdAt: now,
       updatedAt: now,
@@ -500,8 +611,83 @@ class DownloadManager extends ChangeNotifier {
       final comicsDir = _comicsDir;
       if (comicsDir == null) return;
       final dir = Directory(p.join(comicsDir.path, task.comicDirName));
+      if (!task.ownsComicDir) {
+        // 合并任务只清理自己的临时替换目录，绝不删除已有书架漫画。
+        await _cleanupTaskTempDirs(task, dir);
+        return;
+      }
       if (await dir.exists()) await dir.delete(recursive: true);
+      final manager = ComicManager();
+      try {
+        await manager.loadComics();
+      } catch (_) {}
+      final index = manager.comics.indexWhere(
+        (c) =>
+            c.name == task.comicDirName &&
+            c.sourceId == task.sourceId &&
+            c.sourceComicId == task.comicId,
+      );
+      if (index >= 0) {
+        manager.comics.removeAt(index);
+        _libraryRevision++;
+        await manager.saveComics();
+        notifyListeners();
+      }
     } catch (_) {}
+  }
+
+  Future<void> _cleanupTaskTempDirs(
+    DownloadTask task,
+    Directory comicDir,
+  ) async {
+    final chaptersDir = Directory(p.join(comicDir.path, 'chapters'));
+    if (!await chaptersDir.exists()) return;
+    final prefix = _tempPrefix(task);
+    await for (final entity in chaptersDir.list()) {
+      if (entity is Directory && p.basename(entity.path).startsWith(prefix)) {
+        try {
+          await entity.delete(recursive: true);
+        } catch (_) {}
+      }
+    }
+  }
+
+  static String _chapterDirKey(String chapterId) {
+    final digest = sha1.convert(utf8.encode(chapterId)).toString();
+    return 'c_${digest.substring(0, 20)}';
+  }
+
+  String _tempPrefix(DownloadTask task) => '.tmp_${task.id}_';
+
+  String _chapterDirName(DownloadChapterTask chapter, int index) {
+    final key = chapter.dirKey;
+    if (key != null && key.isNotEmpty) return key;
+    // 兼容旧任务：历史版本按本地顺序 chapters/001、002...
+    return (chapter.index > 0 ? chapter.index : index + 1).toString().padLeft(
+      3,
+      '0',
+    );
+  }
+
+  Directory _finalChapterDir(
+    Directory comicDir,
+    DownloadChapterTask chapter,
+    int index,
+  ) => Directory(
+    p.join(comicDir.path, 'chapters', _chapterDirName(chapter, index)),
+  );
+
+  Directory _workChapterDir(
+    Directory comicDir,
+    DownloadTask task,
+    DownloadChapterTask chapter,
+    int index,
+  ) {
+    if (!chapter.replaceExisting) {
+      return _finalChapterDir(comicDir, chapter, index);
+    }
+    final name = '${_tempPrefix(task)}${_chapterDirName(chapter, index)}';
+    return Directory(p.join(comicDir.path, 'chapters', name));
   }
 
   Future<void> _pump() async {
@@ -546,17 +732,244 @@ class DownloadManager extends ChangeNotifier {
     }
   }
 
-  /// 串行写入书架，避免多个任务同时完成时并发写 comics.json 互相覆盖。
-  Future<void> _addComicToLibrary(Comic comic) {
+  void _scheduleComicSave() {
+    _comicSaveTimer?.cancel();
+    _comicSaveTimer = Timer(const Duration(milliseconds: 800), () {
+      _comicSaveTimer = null;
+      final next = _libraryChain.then((_) async {
+        try {
+          await ComicManager().saveComics();
+        } catch (e) {
+          debugPrint('保存书架增量失败: $e');
+        }
+      });
+      _libraryChain = next.catchError((Object _) {});
+    });
+  }
+
+  String _bookChapterKey(Chapter chapter) {
+    final id = chapter.sourceChapterId;
+    if (id != null && id.isNotEmpty) return 'id:$id';
+    return 'legacy:${chapter.number}:${chapter.path}';
+  }
+
+  String _taskChapterKey(DownloadChapterTask chapter) => 'id:${chapter.id}';
+
+  int _compareChapters(Chapter a, Chapter b) {
+    final byNumber = a.number.compareTo(b.number);
+    if (byNumber != 0) return byNumber;
+    final byTitle = (a.title ?? '').compareTo(b.title ?? '');
+    if (byTitle != 0) return byTitle;
+    return a.path.compareTo(b.path);
+  }
+
+  Future<Chapter?> _buildChapterFromDir(
+    DownloadChapterTask chapterTask,
+    Directory dir,
+    int fallbackIndex,
+  ) async {
+    final map = _scanChapterDir(dir);
+    if (map.isEmpty) return null;
+    final indices = map.keys.toList()..sort();
+    final images = <ComicImage>[];
+    for (var j = 0; j < indices.length; j++) {
+      final file = map[indices[j]]!;
+      int width = 1920;
+      int height = 1080;
+      try {
+        final size = await ImageDimensionReader.read(file.path);
+        if (size != null && size.width > 0 && size.height > 0) {
+          width = size.width.round();
+          height = size.height.round();
+        }
+      } catch (_) {}
+      images.add(ComicImage(file.path, width, height, j));
+    }
+    if (images.isEmpty) return null;
+    final number = chapterTask.sourceIndex > 0
+        ? chapterTask.sourceIndex
+        : (chapterTask.index > 0 ? chapterTask.index : fallbackIndex + 1);
+    return Chapter(
+      number,
+      dir.path,
+      images,
+      title: chapterTask.title.isEmpty ? null : chapterTask.title,
+      sourceChapterId: chapterTask.id,
+    );
+  }
+
+  /// 增量写入/合并书架中的下载漫画；返回是否存在可用的书架条目。
+  Future<bool> _publishTaskBook(
+    DownloadTask task,
+    Directory comicDir, {
+    DownloadChapterTask? updatedChapter,
+    required bool forcePublish,
+    bool forceSave = false,
+  }) async {
+    if (forceSave) {
+      _comicSaveTimer?.cancel();
+      _comicSaveTimer = null;
+    }
+    var published = false;
     final next = _libraryChain.then((_) async {
       final manager = ComicManager();
       try {
         await manager.loadComics();
       } catch (_) {}
-      await manager.addComic(comic);
+      Comic? existing;
+      for (final comic in manager.comics) {
+        if (comic.type == 'comic' &&
+            comic.name == task.comicDirName &&
+            comic.sourceId != null &&
+            comic.sourceComicId != null) {
+          existing = comic;
+          break;
+        }
+      }
+      existing ??= await manager.findDownloadedComic(
+        sourceId: task.sourceId,
+        comicId: task.comicId,
+      );
+      final doneCount = task.chapters.where((c) => c.done).length;
+
+      if (existing == null) {
+        final threshold = math.min(firstBatchChapters, task.chapters.length);
+        if (!forcePublish && doneCount < threshold) return;
+        if (doneCount == 0) return;
+        final chapters = <Chapter>[];
+        for (var i = 0; i < task.chapters.length; i++) {
+          final ch = task.chapters[i];
+          if (!ch.done) continue;
+          final built = await _buildChapterFromDir(
+            ch,
+            _finalChapterDir(comicDir, ch, i),
+            i,
+          );
+          if (built != null) chapters.add(built);
+        }
+        if (chapters.isEmpty) return;
+        chapters.sort(_compareChapters);
+        final cover = await _findCover(comicDir);
+        final comic = Comic(
+          task.comicDirName,
+          chapters,
+          originalChapterCount: task.sourceTotalChapters > 0
+              ? math.max(task.sourceTotalChapters, chapters.length)
+              : chapters.length,
+          coverImagePath: cover?.path ?? chapters.first.images.first.path,
+          type: 'comic',
+          sourceId: task.sourceId,
+          sourceComicId: task.comicId,
+          sourceName: task.sourceName,
+        );
+        await manager.upsertDownloadedComic(comic);
+        _libraryRevision++;
+        published = true;
+        await manager.saveComics();
+        notifyListeners();
+        return;
+      }
+
+      final map = <String, Chapter>{};
+      for (final old in existing.chapters) {
+        map[_bookChapterKey(old)] = old;
+      }
+      var changed = false;
+
+      Future<void> mergeTaskChapter(int index) async {
+        final ch = task.chapters[index];
+        if (!ch.done) return;
+        final built = await _buildChapterFromDir(
+          ch,
+          _finalChapterDir(comicDir, ch, index),
+          index,
+        );
+        if (built == null) return;
+        final newKey = _taskChapterKey(ch);
+        final replaced = <Chapter>[];
+        map.removeWhere((key, value) {
+          if (key == newKey) return true;
+          if (value.number == built.number) {
+            replaced.add(value);
+            return true;
+          }
+          return false;
+        });
+        map[newKey] = built;
+        changed = true;
+        await _deleteOrphanChapterDirs(replaced, built.path, comicDir);
+      }
+
+      if (updatedChapter != null && updatedChapter.done) {
+        final idx = task.chapters.indexOf(updatedChapter);
+        if (idx >= 0) await mergeTaskChapter(idx);
+      }
+      if (forcePublish) {
+        for (var i = 0; i < task.chapters.length; i++) {
+          final ch = task.chapters[i];
+          if (!ch.done) continue;
+          if (identical(ch, updatedChapter)) continue;
+          // 结束任务时重建本次任务已完成章节，保证替换/崩溃恢复后的路径与页码一致。
+          await mergeTaskChapter(i);
+        }
+      }
+
+      if (!changed) {
+        published = true;
+        if (forceSave) await manager.saveComics();
+        return;
+      }
+      final chapters = map.values.toList()..sort(_compareChapters);
+      final cover = await _findCover(comicDir);
+      final comic = Comic(
+        existing.name,
+        chapters,
+        originalChapterCount: math.max(
+          math.max(existing.originalChapterCount, task.sourceTotalChapters),
+          chapters.length,
+        ),
+        coverImagePath:
+            cover?.path ??
+            existing.coverImagePath ??
+            chapters.first.images.first.path,
+        type: 'comic',
+        sourceId: task.sourceId,
+        sourceComicId: task.comicId,
+        sourceName: task.sourceName,
+      );
+      await manager.upsertDownloadedComic(comic, existingName: existing.name);
+      _libraryRevision++;
+      published = true;
+      if (forceSave) {
+        await manager.saveComics();
+      } else {
+        _scheduleComicSave();
+      }
+      notifyListeners();
     });
     _libraryChain = next.catchError((Object _) {});
-    return next;
+    await next;
+    return published;
+  }
+
+  Future<void> _deleteOrphanChapterDirs(
+    List<Chapter> oldChapters,
+    String keepPath,
+    Directory comicDir,
+  ) async {
+    if (oldChapters.isEmpty) return;
+    final root = p.normalize(p.join(comicDir.path, 'chapters'));
+    final keep = p.normalize(keepPath);
+    final visited = <String>{};
+    for (final old in oldChapters) {
+      final path = p.normalize(old.path);
+      if (path == keep || !visited.add(path)) continue;
+      if (!p.isWithin(root, path)) continue;
+      try {
+        final dir = Directory(path);
+        if (await dir.exists()) await dir.delete(recursive: true);
+      } catch (_) {}
+    }
   }
 
   Future<void> _processTask(DownloadTask task) async {
@@ -635,9 +1048,8 @@ class DownloadManager extends ChangeNotifier {
         continue;
       }
 
-      final chapterDir = Directory(
-        p.join(comicDir.path, 'chapters', (ci + 1).toString().padLeft(3, '0')),
-      );
+      final finalChapterDir = _finalChapterDir(comicDir, chapter, ci);
+      final chapterDir = _workChapterDir(comicDir, task, chapter, ci);
       if (!await chapterDir.exists()) await chapterDir.create(recursive: true);
       final existing = _scanChapterDir(chapterDir);
       var matched = 0;
@@ -673,6 +1085,16 @@ class DownloadManager extends ChangeNotifier {
       if (savedCount == 0 || failedCount > savedCount) {
         errors.add('《${chapter.title}》失败图片过多（$failedCount/${images.length}）');
       } else {
+        if (chapter.replaceExisting) {
+          // 新内容先下载到临时目录，成功后替换旧章节，避免失败时破坏原章节。
+          if (await chapterDir.exists()) {
+            if (await finalChapterDir.exists()) {
+              await finalChapterDir.delete(recursive: true);
+            }
+            await chapterDir.rename(finalChapterDir.path);
+          }
+          chapter.replaceExisting = false;
+        }
         chapter.done = true;
         if (failedCount > 0) {
           errors.add('《${chapter.title}》有 $failedCount 张图片失败');
@@ -686,6 +1108,18 @@ class DownloadManager extends ChangeNotifier {
       task.updatedAt = DateTime.now();
       await _save(force: true);
       notifyListeners();
+      if (chapter.done) {
+        try {
+          await _publishTaskBook(
+            task,
+            comicDir,
+            updatedChapter: chapter,
+            forcePublish: false,
+          );
+        } catch (e) {
+          debugPrint('增量更新书架失败（任务结束后重试）: $e');
+        }
+      }
     }
 
     if (!_canContinue(task)) {
@@ -698,14 +1132,19 @@ class DownloadManager extends ChangeNotifier {
       return;
     }
 
-    // 部分章节失败时仍将成功章节加入书架，避免整本被单个异常章节拖垮
+    // 部分章节失败时仍保留成功章节；此处最终同步全部已完成章节到书架。
     try {
-      final comic = await _buildComic(task, comicDir);
-      if (comic == null) {
+      final published = await _publishTaskBook(
+        task,
+        comicDir,
+        forcePublish: true,
+        forceSave: true,
+      );
+      if (!published) {
         _fail(task, '下载目录中没有可用图片');
         return;
       }
-      await _addComicToLibrary(comic);
+      await _cleanupTaskTempDirs(task, comicDir);
       task.status = DownloadTaskStatus.completed;
       task.statusMessage = errors.isEmpty
           ? '已完成，已加入书架'
@@ -756,6 +1195,9 @@ class DownloadManager extends ChangeNotifier {
   void resetForTest() {
     _ticker?.cancel();
     _ticker = null;
+    _comicSaveTimer?.cancel();
+    _comicSaveTimer = null;
+    _libraryRevision = 0;
     _tasks.clear();
     _cancelRequested.clear();
     _threadSwitchRequested.clear();
@@ -860,9 +1302,10 @@ class DownloadManager extends ChangeNotifier {
     var count = 0;
     var bytes = 0;
     for (var i = 0; i < task.chapters.length; i++) {
-      final dir = Directory(
-        p.join(comicDir.path, 'chapters', (i + 1).toString().padLeft(3, '0')),
-      );
+      final ch = task.chapters[i];
+      final dir = ch.done
+          ? _finalChapterDir(comicDir, ch, i)
+          : _workChapterDir(comicDir, task, ch, i);
       final map = _scanChapterDir(dir);
       count += map.length;
       for (final file in map.values) {
@@ -874,45 +1317,6 @@ class DownloadManager extends ChangeNotifier {
     task.downloadedImages = count;
     task.downloadedBytes = bytes;
     if (task.plannedImages < count) task.plannedImages = count;
-  }
-
-  Future<Comic?> _buildComic(DownloadTask task, Directory comicDir) async {
-    final chapters = <Chapter>[];
-    var chapterNumber = 1;
-    for (var i = 0; i < task.chapters.length; i++) {
-      final ch = task.chapters[i];
-      final dir = Directory(
-        p.join(comicDir.path, 'chapters', (i + 1).toString().padLeft(3, '0')),
-      );
-      final map = _scanChapterDir(dir);
-      if (map.isEmpty) continue;
-      final indices = map.keys.toList()..sort();
-      final images = <ComicImage>[];
-      for (var j = 0; j < indices.length; j++) {
-        final file = map[indices[j]]!;
-        int width = 1920;
-        int height = 1080;
-        try {
-          final size = await ImageDimensionReader.read(file.path);
-          if (size != null && size.width > 0 && size.height > 0) {
-            width = size.width.round();
-            height = size.height.round();
-          }
-        } catch (_) {}
-        images.add(ComicImage(file.path, width, height, j));
-      }
-      chapters.add(Chapter(chapterNumber, dir.path, images, title: ch.title));
-      chapterNumber++;
-    }
-    if (chapters.isEmpty) return null;
-    final cover = await _findCover(comicDir);
-    return Comic(
-      task.comicDirName,
-      chapters,
-      originalChapterCount: chapters.length,
-      coverImagePath: cover?.path ?? chapters.first.images.first.path,
-      type: 'comic',
-    );
   }
 
   Future<File?> _findCover(Directory comicDir) async {

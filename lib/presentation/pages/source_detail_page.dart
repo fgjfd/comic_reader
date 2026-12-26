@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/models/comic_model.dart';
 import '../../core/sources/comic_source.dart';
 import '../../core/utils/download_manager.dart';
 import '../../core/themes/app_colors.dart';
@@ -419,7 +420,11 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
           child: Text(
             '点击章节在线阅读；下载在后台运行，可到「我的 → 下载管理」查看速度与剩余时间。',
-            style: TextStyle(fontSize: 12.5, height: 1.4, color: c.secondaryText),
+            style: TextStyle(
+              fontSize: 12.5,
+              height: 1.4,
+              color: c.secondaryText,
+            ),
           ),
         ),
         Padding(
@@ -589,9 +594,7 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
                   height: 40,
                   child: Checkbox(
                     value: selected,
-                    onChanged: _downloading
-                        ? null
-                        : (_) => _toggleChapter(ch),
+                    onChanged: _downloading ? null : (_) => _toggleChapter(ch),
                     activeColor: c.accent,
                     checkColor: c.scaffoldBackground,
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -745,9 +748,7 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
     setState(() {
       _selectedChapterIds
         ..clear()
-        ..addAll(
-          detail.chapters.where((ch) => !ch.locked).map((ch) => ch.id),
-        );
+        ..addAll(detail.chapters.where((ch) => !ch.locked).map((ch) => ch.id));
     });
   }
 
@@ -820,9 +821,7 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
               ),
             ),
             TextButton(
-              onPressed: _downloading || !hasSelection
-                  ? null
-                  : _clearSelection,
+              onPressed: _downloading || !hasSelection ? null : _clearSelection,
               child: const Text('清空'),
             ),
             const SizedBox(width: 4),
@@ -871,6 +870,41 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
     await _startDownload(target);
   }
 
+  Future<_ExistingComicAction?> _showExistingComicDialog(
+    Comic existing,
+    int newChapterCount,
+  ) {
+    return showDialog<_ExistingComicAction>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('已检测到相同漫画'),
+          content: Text(
+            '书架已存在《${existing.name}》（${existing.chapters.length} 章）。\n'
+            '本次将下载 $newChapterCount 章，是否合并到已有漫画？\n'
+            '相同章节会用新下载内容替换，缺失章节保持不变。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () =>
+                  Navigator.pop(dialogContext, _ExistingComicAction.newBook),
+              child: const Text('另开一本'),
+            ),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.pop(dialogContext, _ExistingComicAction.merge),
+              child: const Text('合并到已有漫画'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   Future<void> _startDownload(SourceComicDetail targetDetail) async {
     if (_downloading) return;
     final unlockedChapters = targetDetail.chapters
@@ -884,6 +918,28 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
     }
 
     FocusScope.of(context).unfocus();
+    String? mergeComicName;
+    try {
+      final existing = await DownloadManager.instance.findExistingComic(
+        sourceId: widget.source.id,
+        comicId: targetDetail.id,
+        title: targetDetail.title,
+      );
+      if (!mounted) return;
+      if (existing != null) {
+        final action = await _showExistingComicDialog(
+          existing,
+          unlockedChapters.length,
+        );
+        if (!mounted || action == null) return;
+        if (action == _ExistingComicAction.merge) {
+          mergeComicName = existing.name;
+        }
+      }
+    } catch (e) {
+      debugPrint('检测已有下载漫画失败: $e');
+    }
+    if (!mounted) return;
     setState(() => _downloading = true);
     try {
       final task = await DownloadManager.instance.enqueue(
@@ -891,6 +947,8 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
         detail: targetDetail,
         // 传入完整范围（含锁定章节），由下载队列跳过并统计锁定的章节数
         chapters: targetDetail.chapters,
+        mergeComicName: mergeComicName,
+        sourceTotalChapters: _detail?.chapters.length,
       );
       if (!mounted) return;
       setState(() {
@@ -902,15 +960,17 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
       final snackController = messenger.showSnackBar(
         SnackBar(
           duration: const Duration(seconds: 3),
-          content: Text('已加入后台下载：${task.title}（${task.totalChapters} 章）'),
+          content: Text(
+            mergeComicName != null
+                ? '已合并到《$mergeComicName》后台下载：${task.title}（${task.totalChapters} 章）'
+                : '已加入后台下载：${task.title}（${task.totalChapters} 章）',
+          ),
           action: SnackBarAction(
             label: '查看下载',
             onPressed: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(
-                  builder: (_) => const DownloadManagerPage(),
-                ),
+                MaterialPageRoute(builder: (_) => const DownloadManagerPage()),
               );
             },
           ),
@@ -940,6 +1000,9 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
     return text;
   }
 }
+
+/// 同名下载漫画处理方式
+enum _ExistingComicAction { merge, newBook }
 
 /// 章节范围下载弹窗：按章节列表序号输入起始/结束章节
 class _ChapterRangeDownloadDialog extends StatefulWidget {
@@ -1011,8 +1074,8 @@ class _ChapterRangeDownloadDialogState
     final unlocked = range.where((ch) => !ch.locked).toList();
     final lockedCount = range.length - unlocked.length;
     final canDownload = error == null && unlocked.isNotEmpty;
-    final effectiveError = error ??
-        (unlocked.isEmpty ? '该范围内没有可下载的公开章节' : null);
+    final effectiveError =
+        error ?? (unlocked.isEmpty ? '该范围内没有可下载的公开章节' : null);
 
     return AlertDialog(
       backgroundColor: c.cardBackground,
@@ -1042,7 +1105,11 @@ class _ChapterRangeDownloadDialogState
           children: [
             Text(
               '共 $total 章。输入章节列表中的起止序号，范围内的公开章节会加入后台下载，锁定章节自动跳过。',
-              style: TextStyle(fontSize: 12.5, height: 1.5, color: c.secondaryText),
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.5,
+                color: c.secondaryText,
+              ),
             ),
             const SizedBox(height: 14),
             Row(

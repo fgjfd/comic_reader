@@ -331,7 +331,7 @@ class _ComicViewPageState extends State<ComicViewPage> {
     final chapter = comic.chapters[_currentChapterIndex];
     final title = (chapter.title != null && chapter.title!.isNotEmpty)
         ? chapter.title!
-        : '第 ${_currentChapterIndex + 1} 章 / ${comic.chapters.length} 章';
+        : '第 ${chapter.number} 章 / ${comic.chapters.length} 章';
     final totalImages = chapter.images.length;
     if (totalImages <= 0) return title;
     final position = (_currentImagePosition + 1).clamp(1, totalImages);
@@ -738,14 +738,10 @@ class _ComicViewPageState extends State<ComicViewPage> {
         final hasNext =
             _currentChapterIndex < widget.comic!.chapters.length - 1;
         if (hasNext) {
-          _jumpToGlobalImage(
-            _getGlobalImageIndex(_currentChapterIndex + 1, 0),
-          );
+          _jumpToGlobalImage(_getGlobalImageIndex(_currentChapterIndex + 1, 0));
         }
       } else if (_currentChapterIndex > 0) {
-        _jumpToGlobalImage(
-          _getGlobalImageIndex(_currentChapterIndex - 1, 0),
-        );
+        _jumpToGlobalImage(_getGlobalImageIndex(_currentChapterIndex - 1, 0));
       }
     } finally {
       _chapterSwipeDx = 0;
@@ -815,117 +811,120 @@ class _ComicViewPageState extends State<ComicViewPage> {
                     _chapterSwipeDy = 0;
                   },
                   child: NotificationListener<ScrollUpdateNotification>(
-                // 真正滚动时自动隐藏 AppBar（点击不触发 ScrollUpdate，不影响切换）
-                onNotification: (notification) {
-                  if (_showAppBar) {
-                    setState(() {
-                      _showAppBar = false;
-                    });
-                  }
-                  return false;
-                },
-                child: ScrollablePositionedList.builder(
-                  itemScrollController: _itemScrollController,
-                  itemPositionsListener: _itemPositionsListener,
-                  itemCount: _allImages.length,
-                  addSemanticIndexes: false,
-                  scrollDirection: Axis.vertical,
-                  // Clamping 语义 + 可调滚动速度/惯性（手势灵敏度配置），
-                  // Bouncing 在列表项尺寸变化时会放大跳动故不用
-                  physics: defaultReaderPhysics(),
-                  itemBuilder: (context, index) {
-                    final image = _allImages[index];
-                    final c = _themeController.colors;
+                    // 真正滚动时自动隐藏 AppBar（点击不触发 ScrollUpdate，不影响切换）
+                    onNotification: (notification) {
+                      if (_showAppBar) {
+                        setState(() {
+                          _showAppBar = false;
+                        });
+                      }
+                      return false;
+                    },
+                    child: ScrollablePositionedList.builder(
+                      itemScrollController: _itemScrollController,
+                      itemPositionsListener: _itemPositionsListener,
+                      itemCount: _allImages.length,
+                      addSemanticIndexes: false,
+                      scrollDirection: Axis.vertical,
+                      // Clamping 语义 + 可调滚动速度/惯性（手势灵敏度配置），
+                      // Bouncing 在列表项尺寸变化时会放大跳动故不用
+                      physics: defaultReaderPhysics(),
+                      itemBuilder: (context, index) {
+                        final image = _allImages[index];
+                        final c = _themeController.colors;
 
-                    return ColoredBox(
-                      color: c.comicReaderBackground,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          LayoutBuilder(
-                            builder: (context, constraints) {
-                              final width = constraints.maxWidth;
-                              // 优先使用文件头纠正后的尺寸，否则用导入时存储的尺寸，
-                              // 保证图片加载前后列表项高度一致，消除滚动跳动
-                              final corrected = _imageSizes[image.path];
-                              final rawHeight = corrected != null
-                                  ? width * corrected.height / corrected.width
-                                  : image.getDisplayHeight(width);
-                              final double dpr = MediaQuery.devicePixelRatioOf(
-                                context,
-                              );
-                              // 高度向上对齐到物理像素，并让图片填满每项盒子：
-                              // 消除小数高度/BoxFit.contain 留白导致的相邻图片细缝
-                              final double height =
-                                  (rawHeight * dpr).ceilToDouble() / dpr;
-                              final Widget imageWidget = Image(
-                                // 按显示宽度 × 清晰度倍率解码位图，兼顾清晰度与内存
-                                image: ResizeImage.resizeIfNeeded(
-                                  (width * dpr * decodeScale).round(),
-                                  null,
-                                  FileImage(File(image.path)),
-                                ),
-                                width: width,
-                                height: height,
-                                fit: BoxFit.fill,
-                                filterQuality: filterQuality,
-                                gaplessPlayback: true,
-                                frameBuilder:
-                                    (
-                                      context,
-                                      child,
-                                      frame,
-                                      wasSynchronouslyLoaded,
-                                    ) {
-                                      if (frame != null) {
-                                        return child;
-                                      }
+                        return ColoredBox(
+                          color: c.comicReaderBackground,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final width = constraints.maxWidth;
+                                  // 优先使用文件头纠正后的尺寸，否则用导入时存储的尺寸，
+                                  // 保证图片加载前后列表项高度一致，消除滚动跳动
+                                  final corrected = _imageSizes[image.path];
+                                  final rawHeight = corrected != null
+                                      ? width *
+                                            corrected.height /
+                                            corrected.width
+                                      : image.getDisplayHeight(width);
+                                  final double dpr =
+                                      MediaQuery.devicePixelRatioOf(context);
+                                  // 高度向上对齐到物理像素，并让图片填满每项盒子：
+                                  // 消除小数高度/BoxFit.contain 留白导致的相邻图片细缝
+                                  final double height =
+                                      (rawHeight * dpr).ceilToDouble() / dpr;
+                                  final Widget imageWidget = Image(
+                                    // 按显示宽度 × 清晰度倍率解码位图，兼顾清晰度与内存
+                                    image: ResizeImage.resizeIfNeeded(
+                                      (width * dpr * decodeScale).round(),
+                                      null,
+                                      FileImage(File(image.path)),
+                                    ),
+                                    width: width,
+                                    height: height,
+                                    fit: BoxFit.fill,
+                                    filterQuality: filterQuality,
+                                    gaplessPlayback: true,
+                                    frameBuilder:
+                                        (
+                                          context,
+                                          child,
+                                          frame,
+                                          wasSynchronouslyLoaded,
+                                        ) {
+                                          if (frame != null) {
+                                            return child;
+                                          }
+                                          return Container(
+                                            color: c.comicReaderBackground,
+                                            child: Center(
+                                              child: SizedBox(
+                                                width: 24,
+                                                height: 24,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                      strokeWidth: 3,
+                                                      color: c.accent,
+                                                      backgroundColor:
+                                                          c.divider,
+                                                    ),
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                    errorBuilder: (context, error, stackTrace) {
                                       return Container(
                                         color: c.comicReaderBackground,
                                         child: Center(
-                                          child: SizedBox(
-                                            width: 24,
-                                            height: 24,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 3,
-                                              color: c.accent,
-                                              backgroundColor: c.divider,
-                                            ),
+                                          child: Icon(
+                                            Icons.broken_image_outlined,
+                                            size: 40,
+                                            color: c.divider,
                                           ),
                                         ),
                                       );
                                     },
-                                errorBuilder: (context, error, stackTrace) {
-                                  return Container(
-                                    color: c.comicReaderBackground,
-                                    child: Center(
-                                      child: Icon(
-                                        Icons.broken_image_outlined,
-                                        size: 40,
-                                        color: c.divider,
-                                      ),
-                                    ),
+                                  );
+                                  return SizedBox(
+                                    width: width,
+                                    height: height,
+                                    child: colorFilter != null
+                                        ? ColorFiltered(
+                                            colorFilter: colorFilter,
+                                            child: imageWidget,
+                                          )
+                                        : imageWidget,
                                   );
                                 },
-                              );
-                              return SizedBox(
-                                width: width,
-                                height: height,
-                                child: colorFilter != null
-                                    ? ColorFiltered(
-                                        colorFilter: colorFilter,
-                                        child: imageWidget,
-                                      )
-                                    : imageWidget,
-                              );
-                            },
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              ),
+                        );
+                      },
+                    ),
+                  ),
                 ),
               ),
             // 顶层：浮动的标题栏，平移/淡出，不影响下方内容布局

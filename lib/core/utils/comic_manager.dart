@@ -74,6 +74,62 @@ class ComicManager {
     }
   }
 
+  /// 查找由在线源下载生成的漫画（本地导入的漫画没有 sourceId，不会匹配）。
+  Future<Comic?> findDownloadedComic({
+    required String sourceId,
+    required String comicId,
+  }) async {
+    await loadComics();
+    if (sourceId.isEmpty || comicId.isEmpty) return null;
+    for (final comic in comics) {
+      if (comic.type == 'comic' &&
+          comic.sourceId == sourceId &&
+          comic.sourceComicId == comicId) {
+        return comic;
+      }
+    }
+    return null;
+  }
+
+  /// 按已保存书名查找下载漫画（仅匹配带下载来源信息的书，不影响本地导入漫画）。
+  Future<Comic?> findSameNameDownloadedComic(String title) async {
+    await loadComics();
+    final normalized = title.trim();
+    if (normalized.isEmpty) return null;
+    for (final comic in comics) {
+      if (comic.type == 'comic' &&
+          comic.sourceId != null &&
+          comic.sourceComicId != null &&
+          comic.name.trim() == normalized) {
+        return comic;
+      }
+    }
+    return null;
+  }
+
+  /// 仅更新内存中的下载漫画（不立即写盘）；下载器随后按需保存。
+  Future<int> upsertDownloadedComic(Comic comic, {String? existingName}) async {
+    await loadComics();
+    final index = comics.indexWhere(
+      (c) =>
+          c.type == 'comic' &&
+          comic.sourceId != null &&
+          comic.sourceComicId != null &&
+          ((c.sourceId == comic.sourceId &&
+                  c.sourceComicId == comic.sourceComicId) ||
+              (existingName != null &&
+                  c.name == existingName &&
+                  c.sourceId != null &&
+                  c.sourceComicId != null)),
+    );
+    if (index >= 0) {
+      comics[index] = comic;
+      return index;
+    }
+    comics.add(comic);
+    return comics.length - 1;
+  }
+
   Future<void> saveComic(Comic comic) async {
     try {
       comics.add(comic);
@@ -315,6 +371,7 @@ class ComicManager {
               )
               .toList(),
           title: ch.title,
+          sourceChapterId: ch.sourceChapterId,
         );
       }).toList();
 
@@ -326,6 +383,9 @@ class ComicManager {
             ? _replacePathPrefix(oldComic.coverImagePath!, oldPrefix, newPrefix)
             : null,
         type: oldComic.type,
+        sourceId: oldComic.sourceId,
+        sourceComicId: oldComic.sourceComicId,
+        sourceName: oldComic.sourceName,
       );
       comics[index] = newComic;
       await saveComics();
@@ -396,6 +456,9 @@ class ComicManager {
         originalChapterCount: comic.originalChapterCount,
         coverImagePath: targetPath,
         type: comic.type,
+        sourceId: comic.sourceId,
+        sourceComicId: comic.sourceComicId,
+        sourceName: comic.sourceName,
       );
       comics[index] = newComic;
       await saveComics();

@@ -160,7 +160,8 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
   }
 
   Future<void> _continueReading() async {
-    int chapterNumber = 1;
+    if (_comic.chapters.isEmpty) return;
+    int chapterNumber = _comic.chapters.first.number;
     int imagePosition = 0;
 
     final recentBookmark = BookmarkManager.getRecentBookmark(_bookmarks);
@@ -176,6 +177,7 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
         break;
       }
     }
+    chapterNumber = _comic.chapters[chapterIndex].number;
 
     Navigator.push(
       context,
@@ -271,9 +273,13 @@ class _ChapterGroupSelectorState extends State<_ChapterGroupSelector> {
     List<Map<String, int>> groups = [];
 
     for (int i = 0; i < totalChapters; i += _groupSize) {
-      int start = i + 1;
-      int end = (i + _groupSize).clamp(0, totalChapters);
-      groups.add({'start': start, 'end': end, 'index': i});
+      final endIndex = (i + _groupSize).clamp(0, totalChapters);
+      // 使用真实章节号作为分组范围，适配从第 50 章开始/中间缺章的下载书
+      groups.add({
+        'start': widget.comic.chapters[i].number,
+        'end': widget.comic.chapters[endIndex - 1].number,
+        'index': i,
+      });
     }
 
     return groups;
