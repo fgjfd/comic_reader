@@ -885,11 +885,7 @@ class _SourceDetailPageState extends State<SourceDetailPage> {
             '相同章节会用新下载内容替换，缺失章节保持不变。',
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('取消'),
-            ),
-            TextButton(
+            OutlinedButton(
               onPressed: () =>
                   Navigator.pop(dialogContext, _ExistingComicAction.newBook),
               child: const Text('另开一本'),

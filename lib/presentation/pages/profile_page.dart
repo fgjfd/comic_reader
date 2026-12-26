@@ -4,6 +4,7 @@ import '../../core/utils/transfer_manager.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/themes/theme_controller.dart';
 import 'download_manager_page.dart';
+import 'donation_page.dart';
 import 'favorites_page.dart';
 import 'preferences_page.dart';
 import 'settings_page.dart';
@@ -186,6 +187,22 @@ class _ProfilePageState extends State<ProfilePage> {
                       subtitle: '在线阅读收藏，点击回到上次阅读位置',
                       onTap: () {
                         AppNavigator.push(context, const FavoritesPage());
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                color: c.cardBackground,
+                margin: const EdgeInsets.only(bottom: 10),
+                child: Column(
+                  children: [
+                    _buildMenuItem(
+                      icon: Icons.volunteer_activism_outlined,
+                      title: '赞赏',
+                      subtitle: '感谢支持，微信扫码赞赏',
+                      onTap: () {
+                        AppNavigator.push(context, const DonationPage());
                       },
                     ),
                   ],
