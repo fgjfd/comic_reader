@@ -2,15 +2,28 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../core/models/comic_model.dart';
+import '../../core/sources/comic_source.dart';
+import '../../core/sources/source_registry.dart';
 import '../../core/utils/comic_manager.dart';
+import '../../core/utils/online_reading_manager.dart';
 import '../../core/services/comic_service.dart' show ReadingProgressEntry;
 import '../../core/utils/app_navigator.dart';
 import '../../core/themes/theme_controller.dart';
 import '../../core/themes/app_colors.dart';
 import 'comic_detail_page.dart';
 import 'epub_detail_page.dart';
+import 'online_reading_launcher.dart';
 import 'pdf_detail_page.dart';
+import 'source_detail_page.dart';
 import '../widgets/pressable.dart';
+
+class _HistoryRow {
+  final Comic? comic;
+  final OnlineReadingEntry? online;
+  final DateTime time;
+
+  const _HistoryRow({this.comic, this.online, required this.time});
+}
 
 /// 历史页：最近阅读记录
 ///
@@ -29,9 +42,12 @@ class HistoryPage extends StatefulWidget {
 class _HistoryPageState extends State<HistoryPage> {
   final ComicManager _comicManager = ComicManager();
   final ThemeController _themeController = ThemeController();
+  final OnlineReadingManager _onlineManager = OnlineReadingManager.instance;
 
   List<Comic> _recent = [];
+  List<OnlineReadingEntry> _onlineRecent = const [];
   bool _loading = true;
+  String? _openingOnlineKey;
 
   /// 每本书的最近阅读时间（用于列表展示）
   final Map<String, DateTime> _lastReadMap = {};
@@ -43,17 +59,26 @@ class _HistoryPageState extends State<HistoryPage> {
   void initState() {
     super.initState();
     _themeController.addListener(_onThemeChanged);
+    _onlineManager.addListener(_onOnlineChanged);
     _load();
   }
 
   @override
   void dispose() {
     _themeController.removeListener(_onThemeChanged);
+    _onlineManager.removeListener(_onOnlineChanged);
     super.dispose();
   }
 
   void _onThemeChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _onOnlineChanged() {
+    if (!mounted) return;
+    setState(() {
+      _onlineRecent = _onlineManager.historyEntries;
+    });
   }
 
   Future<void> _load() async {
@@ -87,9 +112,11 @@ class _HistoryPageState extends State<HistoryPage> {
       }
     }
 
+    await _onlineManager.ensureLoaded();
     if (mounted) {
       setState(() {
         _recent = recent;
+        _onlineRecent = _onlineManager.historyEntries;
         _loading = false;
       });
     }
@@ -103,6 +130,55 @@ class _HistoryPageState extends State<HistoryPage> {
     } else {
       AppNavigator.push(context, ComicDetailPage(comic: comic));
     }
+  }
+
+  ComicSource? _sourceFor(OnlineReadingEntry entry) {
+    for (final s in SourceRegistry.all) {
+      if (s.id == entry.sourceId) return s;
+    }
+    return null;
+  }
+
+  Future<void> _openOnline(OnlineReadingEntry entry) async {
+    if (_openingOnlineKey != null) return;
+    setState(() => _openingOnlineKey = entry.key);
+    try {
+      await openOnlineReadingEntry(context, entry);
+    } finally {
+      if (mounted) setState(() => _openingOnlineKey = null);
+    }
+  }
+
+  Future<void> _removeOnline(OnlineReadingEntry entry) async {
+    final c = _themeController.colors;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('删除阅读记录'),
+          content: Text(
+            '确定删除《${entry.title}》的在线阅读记录吗？',
+            style: TextStyle(color: c.primaryText),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('删除', style: TextStyle(color: Colors.red)),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
+    await _onlineManager.removeEntry(entry);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已删除阅读记录'), duration: Duration(seconds: 2)),
+    );
   }
 
   // ---------------- 长按菜单：改名 / 改封面 / 删除 ----------------
@@ -325,6 +401,17 @@ class _HistoryPageState extends State<HistoryPage> {
   @override
   Widget build(BuildContext context) {
     final c = _themeController.colors;
+    final rows = <_HistoryRow>[
+      for (final comic in _recent)
+        _HistoryRow(
+          comic: comic,
+          time:
+              _lastReadMap[comic.name] ??
+              DateTime.fromMillisecondsSinceEpoch(0),
+        ),
+      for (final entry in _onlineRecent)
+        _HistoryRow(online: entry, time: entry.lastReadAt),
+    ]..sort((a, b) => b.time.compareTo(a.time));
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         if (notification is ScrollUpdateNotification) {
@@ -346,7 +433,7 @@ class _HistoryPageState extends State<HistoryPage> {
           color: c.scaffoldBackground,
           child: _loading
               ? Center(child: CircularProgressIndicator(color: c.accent))
-              : _recent.isEmpty
+              : rows.isEmpty
               ? ListView(
                   physics: const AlwaysScrollableScrollPhysics(),
                   children: [
@@ -364,14 +451,104 @@ class _HistoryPageState extends State<HistoryPage> {
               : ListView.separated(
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.symmetric(vertical: 8),
-                  itemCount: _recent.length,
+                  itemCount: rows.length,
                   separatorBuilder: (context, index) =>
                       Divider(height: 1, color: c.divider),
                   itemBuilder: (context, index) {
-                    final comic = _recent[index];
-                    return _buildHistoryTile(comic, c);
+                    final row = rows[index];
+                    final online = row.online;
+                    if (online != null) {
+                      return _buildOnlineHistoryTile(online, c);
+                    }
+                    return _buildHistoryTile(row.comic!, c);
                   },
                 ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOnlineHistoryTile(OnlineReadingEntry entry, AppColorScheme c) {
+    final source = _sourceFor(entry);
+    final opening = _openingOnlineKey == entry.key;
+    return Pressable(
+      onTap: opening ? null : () => _openOnline(entry),
+      onLongPress: () => _removeOnline(entry),
+      pressedScale: 0.98,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: SizedBox(
+                width: 48,
+                height: 64,
+                child: entry.coverUrl.trim().isEmpty || source == null
+                    ? Container(
+                        color: c.iconBackground,
+                        child: Icon(
+                          Icons.public_rounded,
+                          size: 22,
+                          color: c.iconColor,
+                        ),
+                      )
+                    : SourceCoverImage(
+                        source: source,
+                        url: entry.coverUrl,
+                        fit: BoxFit.cover,
+                      ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    entry.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: c.primaryText,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${entry.sourceName} · ${entry.chapterTitle}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: c.secondaryText),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '第 ${entry.imageIndex + 1} 页 · 最近阅读 ${_formatTime(entry.lastReadAt)}',
+                    style: TextStyle(fontSize: 12, color: c.secondaryText),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            if (opening)
+              SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: c.accent,
+                ),
+              )
+            else if (entry.favorite)
+              Icon(Icons.star_rounded, size: 22, color: const Color(0xFFF2B01E))
+            else
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 22,
+                color: c.secondaryText,
+              ),
+          ],
         ),
       ),
     );

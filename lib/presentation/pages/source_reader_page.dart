@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../../core/sources/comic_source.dart';
 import '../../core/sources/source_cache.dart';
@@ -10,6 +11,7 @@ import '../../core/themes/theme_controller.dart';
 import '../../core/utils/app_config.dart';
 import '../../core/utils/comic_image_filter.dart';
 import '../../core/utils/haptics.dart';
+import '../../core/utils/online_reading_manager.dart';
 import '../../core/utils/reader_scroll_physics.dart';
 
 /// 在线漫画阅读页：按章读取图片并通过 [SourceCache] 磁盘缓存显示。
@@ -23,12 +25,18 @@ class SourceReaderPage extends StatefulWidget {
   final List<SourceChapter> chapters;
   final int initialChapterIndex;
 
+  /// 从历史/收藏恢复：上次阅读的图片序号与页内进度
+  final int initialImageIndex;
+  final double initialScrollProgress;
+
   const SourceReaderPage({
     super.key,
     required this.source,
     required this.detail,
     required this.chapters,
     required this.initialChapterIndex,
+    this.initialImageIndex = 0,
+    this.initialScrollProgress = 0.0,
   });
 
   @override
@@ -37,7 +45,10 @@ class SourceReaderPage extends StatefulWidget {
 
 class _SourceReaderPageState extends State<SourceReaderPage> {
   final ThemeController _themeController = ThemeController();
-  final ScrollController _scrollController = ScrollController();
+  final OnlineReadingManager _onlineManager = OnlineReadingManager.instance;
+  final ItemScrollController _itemScrollController = ItemScrollController();
+  final ItemPositionsListener _itemPositionsListener =
+      ItemPositionsListener.create();
 
   int _chapterIndex = 0;
   bool _loading = true;
@@ -45,7 +56,15 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
   List<SourceImage> _images = const [];
   int _loadRequestId = 0;
 
-  /// 滚动时仅更新这些通知器，避免 setState 重建 ListView 打断连续滑动
+  int _currentImageIndex = 0;
+  double _currentImageProgress = 0.0;
+  int _pendingImageIndex = 0;
+  double _pendingScrollProgress = 0.0;
+  bool _restoringPosition = false;
+  bool _favorite = false;
+  Timer? _saveTimer;
+
+  /// 滚动时仅更新这些通知器，避免 setState 重建列表打断连续滑动
   final ValueNotifier<bool> _barsVisible = ValueNotifier<bool>(true);
   final ValueNotifier<double> _scrollProgress = ValueNotifier<double>(0.0);
 
@@ -53,11 +72,27 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
   void initState() {
     super.initState();
     _themeController.addListener(_onThemeChanged);
+    _onlineManager.addListener(_onOnlineChanged);
+    _itemPositionsListener.itemPositions.addListener(_onItemPositionsChanged);
+    unawaited(
+      _onlineManager.ensureLoaded().then((_) {
+        if (!mounted) return;
+        final fav = _onlineManager.isFavorite(
+          widget.source.id,
+          widget.detail.id,
+        );
+        if (fav != _favorite) setState(() => _favorite = fav);
+      }),
+    );
     if (widget.chapters.isNotEmpty) {
       final initial = widget.initialChapterIndex.clamp(
         0,
         widget.chapters.length - 1,
       );
+      _pendingImageIndex = widget.initialImageIndex < 0
+          ? 0
+          : widget.initialImageIndex;
+      _pendingScrollProgress = widget.initialScrollProgress.clamp(0.0, 1.0);
       _loadChapter(initial, initial: true);
     } else {
       _loading = false;
@@ -67,8 +102,15 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
 
   @override
   void dispose() {
+    _saveTimer?.cancel();
+    if (_images.isNotEmpty) {
+      unawaited(_recordReading());
+    }
     _themeController.removeListener(_onThemeChanged);
-    _scrollController.dispose();
+    _onlineManager.removeListener(_onOnlineChanged);
+    _itemPositionsListener.itemPositions.removeListener(
+      _onItemPositionsChanged,
+    );
     _barsVisible.dispose();
     _scrollProgress.dispose();
     super.dispose();
@@ -76,6 +118,12 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
 
   void _onThemeChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _onOnlineChanged() {
+    if (!mounted) return;
+    final fav = _onlineManager.isFavorite(widget.source.id, widget.detail.id);
+    if (fav != _favorite) setState(() => _favorite = fav);
   }
 
   SourceChapter? get _currentChapter {
@@ -97,6 +145,15 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
     if (widget.chapters.isEmpty) return;
     if (index < 0 || index >= widget.chapters.length) return;
 
+    // 切章前先把上一章当前位置写入历史/收藏
+    if (!initial && _images.isNotEmpty) {
+      unawaited(_recordReading());
+    }
+    if (!initial) {
+      _pendingImageIndex = 0;
+      _pendingScrollProgress = 0.0;
+    }
+
     final requestId = ++_loadRequestId;
     final chapter = widget.chapters[index];
 
@@ -105,23 +162,39 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
       _loading = true;
       _error = null;
       _images = const [];
+      _currentImageIndex = 0;
+      _currentImageProgress = 0.0;
+      _restoringPosition = false;
     }
 
     _barsVisible.value = true;
     _scrollProgress.value = 0;
+    _saveTimer?.cancel();
     if (initial) {
       applyStart();
     } else {
       setState(applyStart);
     }
 
-    if (_scrollController.hasClients) {
-      _scrollController.jumpTo(0);
-    }
-
     try {
       final images = await widget.source.getChapterImages(chapter.id);
       if (!mounted || requestId != _loadRequestId) return;
+      final targetIndex = images.isEmpty
+          ? 0
+          : _pendingImageIndex.clamp(0, images.length - 1);
+      final targetProgress = images.isEmpty
+          ? 0.0
+          : _pendingScrollProgress.clamp(0.0, 1.0);
+      _currentImageIndex = targetIndex;
+      _currentImageProgress = targetProgress;
+      _restoringPosition = images.isNotEmpty;
+      if (images.isNotEmpty) {
+        _scrollProgress.value = _overallProgress(
+          targetIndex,
+          targetProgress,
+          images.length,
+        );
+      }
       setState(() {
         _images = images;
         _loading = false;
@@ -129,14 +202,130 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
       });
       if (images.isNotEmpty) {
         unawaited(_prefetchFirstPages(chapter.id, images));
+        _restorePositionWhenReady(targetIndex);
+        unawaited(_recordReading());
       }
     } catch (e) {
       if (!mounted || requestId != _loadRequestId) return;
+      _restoringPosition = false;
       setState(() {
         _images = const [];
         _loading = false;
         _error = _errorMessage(e);
       });
+    }
+  }
+
+  double _overallProgress(int index, double within, int length) {
+    if (length <= 0) return 0;
+    return ((index + within) / length).clamp(0.0, 1.0);
+  }
+
+  /// 首帧布局完成后定位到上次阅读的图片（页首；页内精确位置由滚动继续微调）。
+  void _restorePositionWhenReady(int index, {int attempt = 0}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _loading || _images.isEmpty) return;
+      if (!_itemScrollController.isAttached) {
+        if (attempt < 8) {
+          _restorePositionWhenReady(index, attempt: attempt + 1);
+        } else {
+          _restoringPosition = false;
+        }
+        return;
+      }
+      final target = index.clamp(0, _images.length - 1);
+      _itemScrollController.jumpTo(index: target, alignment: 0);
+      _currentImageIndex = target;
+      _currentImageProgress = 0.0;
+      _scrollProgress.value = _overallProgress(target, 0.0, _images.length);
+      _restoringPosition = false;
+    });
+  }
+
+  void _onItemPositionsChanged() {
+    if (!mounted || _loading || _restoringPosition || _images.isEmpty) return;
+    final positions = _itemPositionsListener.itemPositions.value;
+    if (positions.isEmpty) return;
+    ItemPosition? center;
+    for (final pos in positions) {
+      if (pos.index < 0 || pos.index >= _images.length) continue;
+      final mid = (pos.itemLeadingEdge + pos.itemTrailingEdge) / 2;
+      if (mid < 0 || mid > 1) continue;
+      if (center == null) {
+        center = pos;
+      } else {
+        final cmid = (center.itemLeadingEdge + center.itemTrailingEdge) / 2;
+        if ((mid - 0.5).abs() < (cmid - 0.5).abs()) center = pos;
+      }
+    }
+    if (center == null) return;
+    final index = center.index.clamp(0, _images.length - 1);
+    final span = center.itemTrailingEdge - center.itemLeadingEdge;
+    double within = 0.0;
+    if (span > 1.0) {
+      final denom = 1.0 - span;
+      within = (center.itemLeadingEdge / denom).clamp(0.0, 1.0);
+    }
+    final changed =
+        index != _currentImageIndex ||
+        (within - _currentImageProgress).abs() > 0.004;
+    if (!changed) return;
+    _currentImageIndex = index;
+    _currentImageProgress = within;
+    _scrollProgress.value = _overallProgress(index, within, _images.length);
+    _scheduleRecordReading();
+  }
+
+  void _scheduleRecordReading() {
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 500), () {
+      _saveTimer = null;
+      unawaited(_recordReading());
+    });
+  }
+
+  Future<void> _recordReading() async {
+    if (_images.isEmpty) return;
+    final chapter = _currentChapter;
+    if (chapter == null) return;
+    await _onlineManager.recordReading(
+      source: widget.source,
+      detail: widget.detail,
+      chapter: chapter,
+      chapterIndex: _chapterIndex,
+      imageIndex: _currentImageIndex,
+      scrollProgress: _currentImageProgress,
+    );
+  }
+
+  Future<void> _toggleFavorite() async {
+    final chapter = _currentChapter;
+    if (chapter == null) return;
+    AppHaptics.selectionClick();
+    try {
+      final favorite = await _onlineManager.toggleFavorite(
+        source: widget.source,
+        detail: widget.detail,
+        chapter: chapter,
+        chapterIndex: _chapterIndex,
+        imageIndex: _currentImageIndex,
+        scrollProgress: _currentImageProgress,
+      );
+      if (!mounted) return;
+      setState(() => _favorite = favorite);
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(favorite ? '已收藏，可在「我的 → 我的收藏」查看' : '已取消收藏'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('收藏操作失败：${_errorMessage(e)}')));
     }
   }
 
@@ -173,16 +362,6 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
   }
 
   bool _handleScrollNotification(ScrollNotification notification) {
-    if (notification.metrics.hasContentDimensions) {
-      final max = notification.metrics.maxScrollExtent;
-      final value = max > 0 ? (notification.metrics.pixels / max) : 0.0;
-      final clamped = value.clamp(0.0, 1.0).toDouble();
-      if ((clamped - _scrollProgress.value).abs() > 0.006 ||
-          clamped == 0 ||
-          clamped == 1) {
-        _scrollProgress.value = clamped;
-      }
-    }
     // 跟随主流阅读器（Mihon/Tachiyomi）：手指滚动时自动收起工具栏，点击画面恢复
     if (notification is ScrollStartNotification &&
         notification.dragDetails != null &&
@@ -202,7 +381,8 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
       builder: (sheetContext) {
         final screenHeight = MediaQuery.of(sheetContext).size.height;
         final bottomInset = MediaQuery.of(sheetContext).padding.bottom;
-        final contentHeight = 104.0 + widget.chapters.length * 66.0 + bottomInset;
+        final contentHeight =
+            104.0 + widget.chapters.length * 66.0 + bottomInset;
         final sheetHeight = contentHeight.clamp(240.0, screenHeight * 0.72);
         return SafeArea(
           top: false,
@@ -246,7 +426,10 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
                               widget.detail.title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 12, color: c.secondaryText),
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: c.secondaryText,
+                              ),
                             ),
                           ],
                         ),
@@ -327,8 +510,11 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
                                     Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Icon(Icons.lock_rounded,
-                                            size: 14, color: c.secondaryText),
+                                        Icon(
+                                          Icons.lock_rounded,
+                                          size: 14,
+                                          color: c.secondaryText,
+                                        ),
                                         const SizedBox(width: 3),
                                         Text(
                                           '锁定',
@@ -340,8 +526,11 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
                                       ],
                                     )
                                   else if (current)
-                                    Icon(Icons.play_arrow_rounded,
-                                        size: 18, color: c.accent),
+                                    Icon(
+                                      Icons.play_arrow_rounded,
+                                      size: 18,
+                                      color: c.accent,
+                                    ),
                                 ],
                               ),
                             ),
@@ -375,18 +564,8 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
               child: _buildContent(c),
             ),
           ),
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: _buildTopBar(c),
-          ),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: _buildBottomBar(c),
-          ),
+          Positioned(top: 0, left: 0, right: 0, child: _buildTopBar(c)),
+          Positioned(left: 0, right: 0, bottom: 0, child: _buildBottomBar(c)),
         ],
       ),
     );
@@ -440,11 +619,10 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onTap: _toggleBars,
-      child: ListView.builder(
-        controller: _scrollController,
+      child: ScrollablePositionedList.builder(
+        itemScrollController: _itemScrollController,
+        itemPositionsListener: _itemPositionsListener,
         physics: defaultReaderPhysics(),
-        padding: EdgeInsets.zero,
-        cacheExtent: 1200,
         itemCount: _images.length,
         itemBuilder: (context, index) => _buildPageItem(index),
       ),
@@ -584,6 +762,18 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
                       ),
                     ),
                     IconButton(
+                      tooltip: _favorite ? '取消收藏' : '收藏',
+                      onPressed: _toggleFavorite,
+                      icon: Icon(
+                        _favorite
+                            ? Icons.star_rounded
+                            : Icons.star_border_rounded,
+                        color: _favorite
+                            ? const Color(0xFFF2B01E)
+                            : c.appBarForeground,
+                      ),
+                    ),
+                    IconButton(
                       tooltip: '章节列表',
                       onPressed: _showChapterSheet,
                       icon: Icon(
@@ -661,7 +851,10 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
                                     AppHaptics.selectionClick();
                                     _loadChapter(_chapterIndex - 1);
                                   },
-                            icon: const Icon(Icons.chevron_left_rounded, size: 22),
+                            icon: const Icon(
+                              Icons.chevron_left_rounded,
+                              size: 22,
+                            ),
                             label: const Text('上一章'),
                             style: TextButton.styleFrom(
                               foregroundColor: c.accent,
@@ -678,7 +871,9 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
                             onPressed: _showChapterSheet,
                             style: TextButton.styleFrom(
                               foregroundColor: c.primaryText,
-                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(12),
                               ),
@@ -731,7 +926,10 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
                                     _loadChapter(_chapterIndex + 1);
                                   },
                             iconAlignment: IconAlignment.end,
-                            icon: const Icon(Icons.chevron_right_rounded, size: 22),
+                            icon: const Icon(
+                              Icons.chevron_right_rounded,
+                              size: 22,
+                            ),
                             label: const Text('下一章'),
                             style: TextButton.styleFrom(
                               foregroundColor: c.accent,
@@ -823,12 +1021,7 @@ class _OnlinePageImageState extends State<_OnlinePageImage> {
     final chapterId = widget.chapterId;
     final index = widget.index;
     try {
-      File? file = await SourceCache.find(
-        sourceId,
-        comicId,
-        chapterId,
-        index,
-      );
+      File? file = await SourceCache.find(sourceId, comicId, chapterId, index);
       file ??= await SourceCache.fetchPage(
         widget.source,
         comicId,
@@ -945,11 +1138,7 @@ class _OnlinePageImageState extends State<_OnlinePageImage> {
   Widget _buildRetry(AppColorScheme c) {
     return TextButton.icon(
       onPressed: _retry,
-      icon: Icon(
-        Icons.broken_image_outlined,
-        size: 24,
-        color: c.secondaryText,
-      ),
+      icon: Icon(Icons.broken_image_outlined, size: 24, color: c.secondaryText),
       label: Text(
         '加载失败，点击重试',
         style: TextStyle(fontSize: 13, color: c.secondaryText),

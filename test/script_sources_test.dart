@@ -11,14 +11,23 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('站点脚本注册表', () {
-    test('内置脚本加载后包含漫蛙1/2/3、拷贝漫画、漫画1234', () async {
+    test('内置脚本加载后包含漫蛙1/2/3、拷贝漫画、漫画1234、小包子、G社漫画、好多漫', () async {
       await SourceRegistry.ensureLoaded(force: true);
       final ids = SourceRegistry.all.map((e) => e.id).toList();
       expect(
         ids,
-        containsAll(<String>['manwa1', 'manwa2', 'manwa3', 'caigle', 'wmh']),
+        containsAll(<String>[
+          'manwa1',
+          'manwa2',
+          'manwa3',
+          'caigle',
+          'wmh',
+          'baozimh',
+          'gmh',
+          'haoduoman',
+        ]),
       );
-      expect(ids.length, 5);
+      expect(ids.length, 8);
       final manwa = SourceRegistry.all.where((s) => s.id.startsWith('manwa'));
       expect(manwa.map((s) => s.name).toSet(), {'漫蛙1', '漫蛙2', '漫蛙3'});
       for (final source in SourceRegistry.all) {
@@ -57,13 +66,16 @@ void main() {
       expect(script.id, 'custom_test');
       expect(script.name, '导入测试源');
       expect(
-        File('${tempDir.path}${Platform.pathSeparator}sources'
-                '${Platform.pathSeparator}custom_test.json')
-            .existsSync(),
+        File(
+          '${tempDir.path}${Platform.pathSeparator}sources'
+          '${Platform.pathSeparator}custom_test.json',
+        ).existsSync(),
         isTrue,
       );
       expect(
-        SourceRegistry.all.any((s) => s.id == 'custom_test' && s.name == '导入测试源'),
+        SourceRegistry.all.any(
+          (s) => s.id == 'custom_test' && s.name == '导入测试源',
+        ),
         isTrue,
       );
 
@@ -71,10 +83,7 @@ void main() {
       await SourceRegistry.importScriptText(
         '{"schema":1,"id":"custom_test","name":"导入测试源2","baseUrl":"https://example.com/","search":{},"detail":{},"images":{}}',
       );
-      expect(
-        SourceRegistry.all.where((s) => s.id == 'custom_test').length,
-        1,
-      );
+      expect(SourceRegistry.all.where((s) => s.id == 'custom_test').length, 1);
       expect(
         SourceRegistry.all.firstWhere((s) => s.id == 'custom_test').name,
         '导入测试源2',
@@ -89,80 +98,97 @@ void main() {
     });
   });
 
-  group('真实站点冒烟（需 --dart-define=LIVE=true）', () {
-    setUpAll(() {
-      // flutter_test 会安装返回 400 的假 HttpClient；真实站点冒烟恢复真实网络。
-      HttpOverrides.global = null;
-    });
-    for (final entry in const {
-      'manwa1': '斗罗',
-      'caigle': '斗罗',
-      'wmh': '斗罗',
-    }.entries) {
-      test('${entry.key} 搜索→详情→章节→图片', () async {
-        await SourceRegistry.ensureLoaded(force: true);
-        final source = SourceRegistry.all.firstWhere((s) => s.id == entry.key);
+  group(
+    '真实站点冒烟（需 --dart-define=LIVE=true）',
+    () {
+      setUpAll(() {
+        // flutter_test 会安装返回 400 的假 HttpClient；真实站点冒烟恢复真实网络。
+        HttpOverrides.global = null;
+      });
+      for (final entry in const {
+        'manwa1': '斗罗',
+        'caigle': '斗罗',
+        'wmh': '斗罗',
+        'baozimh': '斗罗',
+        'gmh': '斗罗',
+        'haoduoman': '斗罗',
+      }.entries) {
+        test('${entry.key} 搜索→详情→章节→图片', () async {
+          await SourceRegistry.ensureLoaded(force: true);
+          final source = SourceRegistry.all.firstWhere(
+            (s) => s.id == entry.key,
+          );
 
-        final results = await source.search(entry.value);
-        expect(results, isNotEmpty, reason: '${entry.key} 搜索无结果');
-        final first = results.first;
-        // ignore: avoid_print
-        print('[${entry.key}] search: ${results.length} -> ${first.id} ${first.title}');
-
-        final detail = await source.getDetail(first.id);
-        expect(detail.title.trim(), isNotEmpty);
-        expect(detail.chapters, isNotEmpty, reason: '${entry.key} 详情无章节');
-        // ignore: avoid_print
-        print(
-          '[${entry.key}] detail: ${detail.title} cover=${detail.coverUrl.isNotEmpty} chapters=${detail.chapters.length}',
-        );
-
-        if (detail.coverUrl.isNotEmpty) {
-          final cover = await source.fetchImageBytes(detail.coverUrl);
-          expect(cover, isNotEmpty, reason: '${entry.key} 封面为空');
+          final results = await source.search(entry.value);
+          expect(results, isNotEmpty, reason: '${entry.key} 搜索无结果');
+          final first = results.first;
           // ignore: avoid_print
-          print('[${entry.key}] cover bytes=${cover.length}');
-        }
+          print(
+            '[${entry.key}] search: ${results.length} -> ${first.id} ${first.title}',
+          );
 
-        final free = detail.chapters.where((c) => !c.locked).toList();
-        expect(free, isNotEmpty, reason: '${entry.key} 没有非锁定章节');
-        final chapter = free.first;
-        final images = await source.getChapterImages(chapter.id);
-        expect(images, isNotEmpty, reason: '${entry.key} 章节无图片');
-        // ignore: avoid_print
-        print(
-          '[${entry.key}] chapter "${chapter.title}" images=${images.length} first=${images.first.url}',
-        );
+          final detail = await source.getDetail(first.id);
+          expect(detail.title.trim(), isNotEmpty);
+          expect(detail.chapters, isNotEmpty, reason: '${entry.key} 详情无章节');
+          // ignore: avoid_print
+          print(
+            '[${entry.key}] detail: ${detail.title} cover=${detail.coverUrl.isNotEmpty} chapters=${detail.chapters.length}',
+          );
 
-        final bytes = await source.fetchImageBytes(images.first.url);
-        expect(bytes.length, greaterThan(100), reason: '${entry.key} 图片过小');
-        // ignore: avoid_print
-        print('[${entry.key}] image bytes=${bytes.length}');
-      }, timeout: const Timeout(Duration(minutes: 3)));
-    }
+          if (detail.coverUrl.isNotEmpty) {
+            final cover = await source.fetchImageBytes(detail.coverUrl);
+            expect(cover, isNotEmpty, reason: '${entry.key} 封面为空');
+            // ignore: avoid_print
+            print('[${entry.key}] cover bytes=${cover.length}');
+          }
 
-    test('分类/首页推荐/测速均可用', () async {
-      await SourceRegistry.ensureLoaded(force: true);
-      for (final source in SourceRegistry.all) {
-        final latency = await source.measureLatency();
-        expect(latency, isNotNull, reason: '${source.id} 测速失败');
-        // ignore: avoid_print
-        print('[${source.id}] latency=${latency}ms');
+          final free = detail.chapters.where((c) => !c.locked).toList();
+          expect(free, isNotEmpty, reason: '${entry.key} 没有非锁定章节');
+          final chapter = free.first;
+          final images = await source.getChapterImages(chapter.id);
+          expect(images, isNotEmpty, reason: '${entry.key} 章节无图片');
+          // ignore: avoid_print
+          print(
+            '[${entry.key}] chapter "${chapter.title}" images=${images.length} first=${images.first.url}',
+          );
 
-        final cats = source.categories;
-        expect(cats, isNotEmpty, reason: '${source.id} 分类为空');
-        final catItems = await source.fetchCategory(cats.first.id);
-        expect(catItems, isNotEmpty, reason: '${source.id} 分类 ${cats.first.id} 无结果');
-        // ignore: avoid_print
-        print(
-          '[${source.id}] category ${cats.first.name}: ${catItems.length} -> ${catItems.first.title}',
-        );
-
-        final rec = await source.fetchRecommendations();
-        expect(rec, isNotEmpty, reason: '${source.id} 首页推荐为空');
-        // ignore: avoid_print
-        print('[${source.id}] recommend: ${rec.length} -> ${rec.first.title}');
+          final bytes = await source.fetchImageBytes(images.first.url);
+          expect(bytes.length, greaterThan(100), reason: '${entry.key} 图片过小');
+          // ignore: avoid_print
+          print('[${entry.key}] image bytes=${bytes.length}');
+        }, timeout: const Timeout(Duration(minutes: 3)));
       }
-    }, timeout: const Timeout(Duration(minutes: 3)));
-  }, skip: _live ? false : '使用 --dart-define=LIVE=true 运行');
+
+      test('分类/首页推荐/测速均可用', () async {
+        await SourceRegistry.ensureLoaded(force: true);
+        for (final source in SourceRegistry.all) {
+          final latency = await source.measureLatency();
+          expect(latency, isNotNull, reason: '${source.id} 测速失败');
+          // ignore: avoid_print
+          print('[${source.id}] latency=${latency}ms');
+
+          final cats = source.categories;
+          expect(cats, isNotEmpty, reason: '${source.id} 分类为空');
+          final catItems = await source.fetchCategory(cats.first.id);
+          expect(
+            catItems,
+            isNotEmpty,
+            reason: '${source.id} 分类 ${cats.first.id} 无结果',
+          );
+          // ignore: avoid_print
+          print(
+            '[${source.id}] category ${cats.first.name}: ${catItems.length} -> ${catItems.first.title}',
+          );
+
+          final rec = await source.fetchRecommendations();
+          expect(rec, isNotEmpty, reason: '${source.id} 首页推荐为空');
+          // ignore: avoid_print
+          print(
+            '[${source.id}] recommend: ${rec.length} -> ${rec.first.title}',
+          );
+        }
+      }, timeout: const Timeout(Duration(minutes: 3)));
+    },
+    skip: _live ? false : '使用 --dart-define=LIVE=true 运行',
+  );
 }

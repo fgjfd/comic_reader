@@ -15,13 +15,9 @@
 - `LEGAL.md`：原项目使用规范、免责声明与侵权处理说明
 - `VENERA_OFFICIAL_SOURCE_ANALYSIS.md`：Venera 官方源（API 签名、HTML 解析、CDN 替换）分析
 - `reference/server/`：`models.py`、`plugin_base.py`、`refs.py`、`plugin_support/*` 参考实现
-- `reference/sites_data/`：15 个站点 `*_crawler.py` 参考实现
-  - 纯 Request（`NEEDS_BROWSER=False`）：包子漫画 `baozi`、菠萝包 `boluobao`、
-    拷贝漫画 `caigle`、喜漫 `favcomic`、快看 `kuaikan`、漫蛙1–4 `manwa1..4`、
-    腾讯动漫 `tencent`、漫画1234 `wmh`
-  - 需要浏览器/页面 JS：小包子 `baozimh`、哔哩哔哩漫画 `bilibili`、
-    G社漫画 `gmh`、好多漫 `haoduoman`（章节图由 JS 动态解码，Flutter 端如需支持
-    需接入 WebView/JS 运行时或逆向出对应解密算法）
+- `reference/sites_data/`：15 个站点 `*_crawler.py` 参考实现（本目录内为较早副本；
+  小包子 `baozimh`、G社漫画 `gmh`、好多漫 `haoduoman` 的最新版参考已改为纯 HTTP 可解码，
+  当前 Flutter 脚本已按最新版算法实现）
 
 ## 当前状态（Flutter 端）
 
@@ -32,6 +28,13 @@
   公开 API + AES-256-CBC 图片解密 + 分类浏览/首页推荐
 - `caigle.json`：拷贝漫画（公开 SSR HTML + 分类浏览/首页推荐）
 - `wmh.json`：漫画1234（移动公开 HTML + `location.replace` 跳转跟随 + 章节反转 + 分类/推荐）
+- `baozimh.json`：小包子（公开 SSR HTML + `v2.apikk.top` 章节/图片接口 + J7r 混淆图片列表解码 + 分类/推荐）
+- `gmh.json`：G社漫画（移动公开 HTML + `v2.apikk.top` 章节/图片接口 + J7r 混淆图片列表解码 + 分类/推荐）
+- `haoduoman.json`：好多漫（公开 HTML + 章节页内嵌 `params` AES-CBC 本地解密 + 分类/推荐）
+
+在线阅读器顶栏新增星标收藏并自动记录当前章节/图片位置；历史页合并本地与在线阅读记录，
+「我的 → 我的收藏」点击条目可重新获取详情并定位到上次阅读章节/图片。数据持久化到
+`online_reading.json`，采集/收藏逻辑在 `lib/core/utils/online_reading_manager.dart`。
 
 在线源页同时提供「全部源」并发聚合搜索（单站点 9 秒超时、先返回先显示、标题/作者去重）、
 内存搜索缓存（5 分钟）、HTTP keep-alive 复用，以及「站点测速」弹窗（显示各站毫秒延迟与最快站点）。
@@ -42,7 +45,7 @@
 - 喜漫 favcomic（需要登录 `REQUIRES_LOGIN=True`）
 - 腾讯动漫 tencent（需要登录 `REQUIRES_LOGIN=True`）
 - 包子漫画 baozi（部分漫画详情 SSR 章节为空，不稳定）
-- 菠萝包 / 快看 / 小包子 / B站 / G社 / 好多漫（详情或章节图依赖浏览器 JS/登录，无法稳定直连）
+- 菠萝包 / 快看 / B站（详情或章节图依赖浏览器 JS/登录，无法稳定直连）
 
 脚本格式详见 `PLUGIN_SCRIPT_FORMAT.md`：支持从手机导入 JSON 后进行 schema 校验、
 自动识别 `id`/`name` 并保存到应用文档目录 `sources/`，同 id 覆盖内置脚本。
@@ -64,6 +67,18 @@
   → 章节页跟随 `location.replace(...)` 跳转 → 排除 `data-mint-comic-cover` 元数据封面后取章节图。
   分类：`/category/tags/{tag}`（翻页 `/page/{{page}}`）；首页推荐：站点首页卡片。
   请求超时约 30s（较快超时偶发失败）。
+- **小包子 `baozimh`**：首页/搜索/分类解析 `/manga/{slug}` 卡片；详情页 `og:image` 封面与 `data-mid`，
+  章节列表走 `https://v2.apikk.top/api/manga/get?mid={{mid}}&mode=all`（按 `attributes.order` 排序），
+  章节页取 `data-ms`/`data-cs` 调用 `/api/v2/chapter/getinfo` 解码 `J7r...nQ` 图片列表，
+  按 `line` 选择 `c-nd2-1.6wm.top` / `c-nd3-1.6wm.top` 域名。
+- **G社漫画 `gmh`**：与 `baozimh` 同接口体系，域名 `https://m.g-mh.org/`，
+  章节列表走 `/api/v2/manga/get?mid={{mid}}&mode=all`，章节/图片解码流程相同。
+- **好多漫 `haoduoman`**：首页/搜索/分类解析 `/manhua/{id}` 卡片；详情页 `h1.metas-title` /
+  `.metas-image img`，章节列表 `ul.comic-chapters li a` 按 URL 末尾数字排序；
+  章节页 `params = '...'` 经 JS 字符串反转义、Base64、AES-CBC（key hex
+  `355626526f52254a6640704a50796446`，前 16 字节 IV）解密为 JSON 后拼接图片地址。
+- **在线阅读记录与收藏**：阅读器按章节/图片记录位置，收藏与历史保存到 `online_reading.json`；
+  「我的 → 我的收藏」点击可回到上次阅读位置。
 - **后台下载到书架**：按本地漫画目录结构保存到 `comics/<书名>/`，生成 `Comic/Chapter/ComicImage`
   并交给 `ComicManager.addComic` 入库；未完成任务持久化在 `download_tasks.json`，重启后自动继续并跳过已有图片。
 

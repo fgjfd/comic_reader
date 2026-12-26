@@ -1,0 +1,220 @@
+{
+  "schema": 1,
+  "id": "baozimh",
+  "name": "小包子",
+  "baseUrl": "https://baozimh.org/",
+  "imageReferer": "https://baozimh.org/",
+  "timeoutSeconds": 20,
+  "retries": 1,
+  "headers": {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7"
+  },
+  "imageHeaders": {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
+    "Referer": "https://baozimh.org/"
+  },
+  "speedTest": {
+    "request": {
+      "url": "{{base}}",
+      "format": "html",
+      "timeoutSeconds": 8,
+      "retries": 0
+    }
+  },
+  "categories": [
+    {"id": "rexue", "name": "热血", "url": "https://baozimh.org/manga-tag/rexue"},
+    {"id": "xuanhuan", "name": "玄幻", "url": "https://baozimh.org/manga-tag/xuanhuan"},
+    {"id": "lianai", "name": "恋爱", "url": "https://baozimh.org/manga-tag/lianai"},
+    {"id": "chuanyue", "name": "穿越", "url": "https://baozimh.org/manga-tag/chuanyue"},
+    {"id": "xitong", "name": "系统", "url": "https://baozimh.org/manga-tag/xitong"},
+    {"id": "fuchou", "name": "复仇", "url": "https://baozimh.org/manga-tag/fuchou"},
+    {"id": "danvzhu", "name": "大女主", "url": "https://baozimh.org/manga-tag/danvzhu"},
+    {"id": "kr", "name": "韩漫", "url": "https://baozimh.org/manga-genre/kr"},
+    {"id": "cn", "name": "国漫", "url": "https://baozimh.org/manga-genre/cn"},
+    {"id": "jp", "name": "日漫", "url": "https://baozimh.org/manga-genre/jp"}
+  ],
+  "search": {
+    "request": {
+      "url": "{{base}}s?q={{keywordUrl}}",
+      "format": "html"
+    },
+    "items": {
+      "css": "a",
+      "hrefRegexAny": [".*/manga/[^/?#]+/?$"]
+    },
+    "fields": {
+      "id": {
+        "attr": "href",
+        "regex": "/manga/([^/?#]+)",
+        "regexGroup": 1
+      },
+      "title": {
+        "fallbacks": [
+          {"css": "img", "attr": "alt"},
+          {"css": ".font-medium"},
+          {"css": ".slicardtagp"},
+          {"attr": "title"},
+          {}
+        ]
+      },
+      "coverUrl": {
+        "fallbacks": [
+          {"css": "img", "attrs": ["src", "data-src", "data-original"], "absolute": true, "excludeContains": ["logo", "avatar", "banner"]}
+        ]
+      }
+    }
+  },
+  "home": {
+    "request": {
+      "url": "{{base}}",
+      "format": "html"
+    },
+    "items": {
+      "css": "a",
+      "hrefRegexAny": [".*/manga/[^/?#]+/?$"]
+    },
+    "fields": {
+      "id": {
+        "attr": "href",
+        "regex": "/manga/([^/?#]+)",
+        "regexGroup": 1
+      },
+      "title": {
+        "fallbacks": [
+          {"css": "img", "attr": "alt"},
+          {"css": ".font-medium"},
+          {"css": ".slicardtagp"},
+          {"attr": "title"},
+          {}
+        ]
+      },
+      "coverUrl": {
+        "fallbacks": [
+          {"css": "img", "attrs": ["src", "data-src", "data-original"], "absolute": true, "excludeContains": ["logo", "avatar", "banner"]}
+        ]
+      }
+    }
+  },
+  "category": {
+    "request": {
+      "url": "{{categoryUrl}}",
+      "format": "html"
+    },
+    "items": {
+      "css": "a",
+      "hrefRegexAny": [".*/manga/[^/?#]+/?$"]
+    },
+    "fields": {
+      "id": {
+        "attr": "href",
+        "regex": "/manga/([^/?#]+)",
+        "regexGroup": 1
+      },
+      "title": {
+        "fallbacks": [
+          {"css": "img", "attr": "alt"},
+          {"css": ".font-medium"},
+          {"css": ".slicardtagp"},
+          {"attr": "title"},
+          {}
+        ]
+      },
+      "coverUrl": {
+        "fallbacks": [
+          {"css": "img", "attrs": ["src", "data-src", "data-original"], "absolute": true, "excludeContains": ["logo", "avatar", "banner"]}
+        ]
+      }
+    }
+  },
+  "detail": {
+    "infoRequest": {
+      "url": "{{base}}manga/{{id}}",
+      "format": "html"
+    },
+    "extractVars": {
+      "mid": {
+        "regex": "data-mid=[\"']([0-9]+)[\"']",
+        "group": 1
+      }
+    },
+    "fields": {
+      "title": {
+        "fallbacks": [
+          {"css": "main h1"},
+          {"css": "h1"},
+          {"css": "title"}
+        ]
+      },
+      "coverUrl": {
+        "css": "meta[property=\"og:image\"]",
+        "attr": "content",
+        "absolute": true,
+        "excludeContains": ["logo"],
+        "fallbacks": [
+          {"css": "main img", "attrs": ["src", "data-src"], "absolute": true, "excludeContains": ["logo", "avatar", "/ad/"]},
+          {"css": "img", "attrs": ["src", "data-src"], "absolute": true, "excludeContains": ["logo", "avatar", "/ad/"]}
+        ]
+      },
+      "description": {
+        "fallbacks": [
+          {"classContains": "description"},
+          {"classContains": "synopsis"},
+          {"classContains": "intro"}
+        ]
+      }
+    },
+    "chaptersRequest": {
+      "url": "https://v2.apikk.top/api/manga/get?mid={{mid}}&mode=all",
+      "format": "json"
+    },
+    "chapters": {
+      "items": "data.chapters",
+      "fields": {
+        "id": {
+          "path": "attributes.slug",
+          "prefix": "https://baozimh.org/manga/{{id}}/"
+        },
+        "title": {
+          "path": "attributes.title",
+          "fallbacks": [{"path": "attributes.name"}],
+          "default": "第{{index}}话"
+        }
+      },
+      "sort": {
+        "path": "attributes.order",
+        "order": "asc"
+      }
+    }
+  },
+  "images": {
+    "request": {
+      "url": "{{id}}",
+      "format": "html"
+    },
+    "extractVars": {
+      "ms": {
+        "regex": "data-ms=[\"']([^\"']+)[\"']",
+        "group": 1
+      },
+      "cs": {
+        "regex": "data-cs=[\"']([^\"']+)[\"']",
+        "group": 1
+      }
+    },
+    "apiRequest": {
+      "url": "https://v2.apikk.top/api/v2/chapter/getinfo?m={{ms}}&c={{cs}}",
+      "format": "json",
+      "timeoutSeconds": 15
+    },
+    "decode": {
+      "type": "apikk-image-payload",
+      "path": "data.info.images.images",
+      "linePath": "data.info.images.line",
+      "hosts": {
+        "2": "https://c-nd2-1.6wm.top",
+        "default": "https://c-nd3-1.6wm.top"
+      }
+    }
+  }
+}

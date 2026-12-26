@@ -1,0 +1,218 @@
+{
+  "schema": 1,
+  "id": "haoduoman",
+  "name": "好多漫",
+  "baseUrl": "https://www.haoduoman.com/",
+  "imageReferer": "https://www.haoduoman.com/",
+  "timeoutSeconds": 20,
+  "retries": 1,
+  "headers": {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+  },
+  "imageHeaders": {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
+    "Referer": "https://www.haoduoman.com/"
+  },
+  "speedTest": {
+    "request": {
+      "url": "{{base}}",
+      "format": "html",
+      "timeoutSeconds": 8,
+      "retries": 0
+    }
+  },
+  "categories": [
+    {"id": "rexue", "name": "热血", "url": "https://www.haoduoman.com/manhua/theme/rexue"},
+    {"id": "xianxia", "name": "仙侠", "url": "https://www.haoduoman.com/manhua/theme/xianxia"},
+    {"id": "xuanhuan", "name": "玄幻", "url": "https://www.haoduoman.com/manhua/theme/xuanhuan"},
+    {"id": "dushi", "name": "都市", "url": "https://www.haoduoman.com/manhua/theme/dushi"},
+    {"id": "maoxian", "name": "冒险", "url": "https://www.haoduoman.com/manhua/theme/maoxian"},
+    {"id": "wuxia", "name": "武侠", "url": "https://www.haoduoman.com/manhua/theme/wuxia"},
+    {"id": "gedou", "name": "格斗", "url": "https://www.haoduoman.com/manhua/theme/gedou"},
+    {"id": "kehuan", "name": "科幻", "url": "https://www.haoduoman.com/manhua/theme/kehuan"},
+    {"id": "yineng", "name": "异能", "url": "https://www.haoduoman.com/manhua/theme/yineng"},
+    {"id": "chongsheng", "name": "重生", "url": "https://www.haoduoman.com/manhua/theme/chongsheng"},
+    {"id": "tuili", "name": "推理", "url": "https://www.haoduoman.com/manhua/theme/tuili"},
+    {"id": "xuanyi", "name": "悬疑", "url": "https://www.haoduoman.com/manhua/theme/xuanyi"},
+    {"id": "jingji", "name": "竞技", "url": "https://www.haoduoman.com/manhua/theme/jingji"},
+    {"id": "gaoxiao", "name": "搞笑", "url": "https://www.haoduoman.com/manhua/theme/gaoxiao"},
+    {"id": "kongbu", "name": "恐怖", "url": "https://www.haoduoman.com/manhua/theme/kongbu"},
+    {"id": "shenghuo", "name": "生活", "url": "https://www.haoduoman.com/manhua/theme/shenghuo"},
+    {"id": "xiaoyuan", "name": "校园", "url": "https://www.haoduoman.com/manhua/theme/xiaoyuan"},
+    {"id": "lianai", "name": "恋爱", "url": "https://www.haoduoman.com/manhua/theme/lianai"},
+    {"id": "guonei", "name": "国内", "url": "https://www.haoduoman.com/manhua/area/guonei"},
+    {"id": "riben", "name": "日本", "url": "https://www.haoduoman.com/manhua/area/riben"},
+    {"id": "hanguo", "name": "韩国", "url": "https://www.haoduoman.com/manhua/area/hanguo"},
+    {"id": "oumei", "name": "欧美", "url": "https://www.haoduoman.com/manhua/area/oumei"}
+  ],
+  "search": {
+    "request": {
+      "url": "{{base}}search?q={{keywordUrl}}",
+      "format": "html"
+    },
+    "items": {
+      "css": "a",
+      "hrefRegexAny": ["^/manhua/[0-9]+/?$", "^https?://(?:www\\.)?haoduoman\\.com/manhua/[0-9]+/?$"]
+    },
+    "fields": {
+      "id": {
+        "attr": "href",
+        "regex": "/manhua/([0-9]+)",
+        "regexGroup": 1
+      },
+      "title": {
+        "fallbacks": [
+          {"css": ".name"},
+          {"css": ".title"},
+          {"css": "img", "attr": "alt"},
+          {"attr": "title"},
+          {}
+        ]
+      },
+      "coverUrl": {
+        "attrs": ["data-original", "data-src", "src"],
+        "absolute": true,
+        "excludeContains": ["logo", "banner", "avatar", "/static/img/"],
+        "fallbacks": [
+          {"css": "img", "attrs": ["data-original", "data-src", "src"], "absolute": true, "excludeContains": ["logo", "banner", "avatar", "/static/img/"]},
+          {"css": "div.image", "attrs": ["data-original", "data-src"], "absolute": true, "excludeContains": ["logo", "banner", "avatar", "/static/img/"]}
+        ]
+      }
+    }
+  },
+  "home": {
+    "request": {
+      "url": "{{base}}",
+      "format": "html"
+    },
+    "items": {
+      "css": "a",
+      "hrefRegexAny": ["^/manhua/[0-9]+/?$", "^https?://(?:www\\.)?haoduoman\\.com/manhua/[0-9]+/?$"]
+    },
+    "fields": {
+      "id": {
+        "attr": "href",
+        "regex": "/manhua/([0-9]+)",
+        "regexGroup": 1
+      },
+      "title": {
+        "fallbacks": [
+          {"css": ".name"},
+          {"css": ".title"},
+          {"css": "img", "attr": "alt"},
+          {"attr": "title"},
+          {}
+        ]
+      },
+      "coverUrl": {
+        "attrs": ["data-original", "data-src", "src"],
+        "absolute": true,
+        "excludeContains": ["logo", "banner", "avatar", "/static/img/"],
+        "fallbacks": [
+          {"css": "img", "attrs": ["data-original", "data-src", "src"], "absolute": true, "excludeContains": ["logo", "banner", "avatar", "/static/img/"]},
+          {"css": "div.image", "attrs": ["data-original", "data-src"], "absolute": true, "excludeContains": ["logo", "banner", "avatar", "/static/img/"]}
+        ]
+      }
+    }
+  },
+  "category": {
+    "request": {
+      "url": "{{categoryUrl}}",
+      "format": "html"
+    },
+    "items": {
+      "css": "a",
+      "hrefRegexAny": ["^/manhua/[0-9]+/?$", "^https?://(?:www\\.)?haoduoman\\.com/manhua/[0-9]+/?$"]
+    },
+    "fields": {
+      "id": {
+        "attr": "href",
+        "regex": "/manhua/([0-9]+)",
+        "regexGroup": 1
+      },
+      "title": {
+        "fallbacks": [
+          {"css": ".name"},
+          {"css": ".title"},
+          {"css": "img", "attr": "alt"},
+          {"attr": "title"},
+          {}
+        ]
+      },
+      "coverUrl": {
+        "attrs": ["data-original", "data-src", "src"],
+        "absolute": true,
+        "excludeContains": ["logo", "banner", "avatar", "/static/img/"],
+        "fallbacks": [
+          {"css": "img", "attrs": ["data-original", "data-src", "src"], "absolute": true, "excludeContains": ["logo", "banner", "avatar", "/static/img/"]},
+          {"css": "div.image", "attrs": ["data-original", "data-src"], "absolute": true, "excludeContains": ["logo", "banner", "avatar", "/static/img/"]}
+        ]
+      }
+    }
+  },
+  "detail": {
+    "infoRequest": {
+      "url": "{{base}}manhua/{{id}}",
+      "format": "html"
+    },
+    "fields": {
+      "title": {
+        "fallbacks": [
+          {"css": "h1.metas-title"},
+          {"css": "h1"},
+          {"css": "title"}
+        ]
+      },
+      "coverUrl": {
+        "fallbacks": [
+          {"css": ".metas-image img", "attrs": ["src", "data-original", "data-src"], "absolute": true, "excludeContains": ["logo", "banner", "avatar", "/static/img/"]},
+          {"css": ".media-left img", "attrs": ["src", "data-original", "data-src"], "absolute": true, "excludeContains": ["logo", "banner", "avatar", "/static/img/"]}
+        ]
+      },
+      "description": {
+        "fallbacks": [
+          {"css": ".comic-intro"},
+          {"classContains": "description"},
+          {"classContains": "intro"}
+        ]
+      }
+    },
+    "chapters": {
+      "items": {
+        "css": "ul.comic-chapters li a"
+      },
+      "fields": {
+        "id": {
+          "attr": "href",
+          "absolute": true
+        },
+        "title": {
+          "fallbacks": [{"attr": "title"}, {}],
+          "default": "第{{index}}话"
+        }
+      },
+      "sort": {
+        "attr": "href",
+        "regex": "/([0-9]+)\\.html(?:[?#].*)?$",
+        "group": 1,
+        "order": "asc"
+      }
+    }
+  },
+  "images": {
+    "request": {
+      "url": "{{id}}",
+      "format": "html"
+    },
+    "embedded": {
+      "type": "aes-params-json",
+      "pattern": "params\\s*=\\s*'((?:\\\\.|[^'])*)'",
+      "keyHex": "355626526f52254a6640704a50796446",
+      "imagesPath": "chapter_images",
+      "hostsPath": "images_hosts",
+      "domainPath": "images_domain",
+      "base64Path": "images_base64"
+    }
+  }
+}

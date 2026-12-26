@@ -75,9 +75,12 @@ class SourceScript {
     return baseUrl;
   }
 
-  Map<String, dynamic> get search => Map<String, dynamic>.from(data['search'] as Map);
-  Map<String, dynamic> get detail => Map<String, dynamic>.from(data['detail'] as Map);
-  Map<String, dynamic> get images => Map<String, dynamic>.from(data['images'] as Map);
+  Map<String, dynamic> get search =>
+      Map<String, dynamic>.from(data['search'] as Map);
+  Map<String, dynamic> get detail =>
+      Map<String, dynamic>.from(data['detail'] as Map);
+  Map<String, dynamic> get images =>
+      Map<String, dynamic>.from(data['images'] as Map);
 
   /// 脚本声明可浏览的分类（无则空）
   List<SourceCategory> get categoryList {
@@ -94,21 +97,25 @@ class SourceScript {
     return out;
   }
 
-  Map<String, dynamic>? get categoryConfig =>
-      data['category'] is Map ? Map<String, dynamic>.from(data['category'] as Map) : null;
+  Map<String, dynamic>? get categoryConfig => data['category'] is Map
+      ? Map<String, dynamic>.from(data['category'] as Map)
+      : null;
 
-  Map<String, dynamic>? get homeConfig =>
-      data['home'] is Map ? Map<String, dynamic>.from(data['home'] as Map) : null;
+  Map<String, dynamic>? get homeConfig => data['home'] is Map
+      ? Map<String, dynamic>.from(data['home'] as Map)
+      : null;
 
-  Map<String, dynamic>? get speedTestConfig =>
-      data['speedTest'] is Map ? Map<String, dynamic>.from(data['speedTest'] as Map) : null;
+  Map<String, dynamic>? get speedTestConfig => data['speedTest'] is Map
+      ? Map<String, dynamic>.from(data['speedTest'] as Map)
+      : null;
 
   int get timeoutSeconds => (data['timeoutSeconds'] as num?)?.toInt() ?? 20;
   int get retries => (data['retries'] as num?)?.toInt() ?? 2;
   Map<String, String> get headers => _stringMap(data['headers']);
   Map<String, String> get imageHeaders => _stringMap(data['imageHeaders']);
-  Map<String, dynamic>? get imageDecrypt =>
-      data['imageDecrypt'] is Map ? Map<String, dynamic>.from(data['imageDecrypt'] as Map) : null;
+  Map<String, dynamic>? get imageDecrypt => data['imageDecrypt'] is Map
+      ? Map<String, dynamic>.from(data['imageDecrypt'] as Map)
+      : null;
 
   static Map<String, String> _stringMap(dynamic raw) {
     final result = <String, String>{};
@@ -258,7 +265,8 @@ class ScriptComicSource implements ComicSource {
           if (!h.keys.any((k) => k.toLowerCase() == 'content-type')) {
             h['Content-Type'] = 'application/json; charset=utf-8';
           }
-          final body = rawBody ?? (jsonBody != null ? jsonEncode(jsonBody) : null);
+          final body =
+              rawBody ?? (jsonBody != null ? jsonEncode(jsonBody) : null);
           future = _client.post(uri, headers: h, body: body);
         } else {
           future = _client.get(uri, headers: h);
@@ -291,7 +299,9 @@ class ScriptComicSource implements ComicSource {
     String? overrideUrl,
   }) async {
     final urlTemplate = overrideUrl ?? (requestSpec['url'] as String? ?? '');
-    final rendered = overrideUrl == null ? _render(urlTemplate, vars) : urlTemplate;
+    final rendered = overrideUrl == null
+        ? _render(urlTemplate, vars)
+        : urlTemplate;
     if (rendered.trim().isEmpty) {
       throw const SourceException('脚本请求 URL 为空');
     }
@@ -300,8 +310,7 @@ class ScriptComicSource implements ComicSource {
     final timeoutSec =
         (requestSpec['timeoutSeconds'] as num?)?.toInt() ??
         script.timeoutSeconds;
-    final retries =
-        (requestSpec['retries'] as num?)?.toInt() ?? script.retries;
+    final retries = (requestSpec['retries'] as num?)?.toInt() ?? script.retries;
     final method = overrideUrl != null
         ? 'GET'
         : ((requestSpec['method'] as String?) ?? 'GET').toUpperCase();
@@ -340,6 +349,291 @@ class ScriptComicSource implements ComicSource {
   }
 
   dynamic _scope(_FetchedDoc doc) => doc.json ? doc.data : doc.document;
+
+  /// 从响应文本中按正则提取变量，供后续请求或字段模板使用。
+  void _extractVarsFromText(
+    dynamic spec,
+    String text,
+    Map<String, String> vars,
+  ) {
+    if (spec is! Map) return;
+    for (final entry in spec.entries) {
+      final value = entry.value;
+      if (value is! Map) continue;
+      final pattern = value['regex'];
+      if (pattern is! String || pattern.isEmpty) continue;
+      try {
+        final match = RegExp(pattern, dotAll: true).firstMatch(text);
+        if (match == null) continue;
+        final group =
+            (value['group'] as num?)?.toInt() ?? (match.groupCount > 0 ? 1 : 0);
+        final extracted = group >= 0 && group <= match.groupCount
+            ? (match.group(group) ?? '')
+            : '';
+        if (extracted.trim().isNotEmpty) {
+          vars[entry.key.toString()] = extracted.trim();
+        }
+      } catch (_) {
+        // 单个正则失败不影响其他变量提取
+      }
+    }
+  }
+
+  /// 解码 v2.apikk.top 章节接口返回的 J7r...nQ 混淆图片列表。
+  List<String> _decodeApikkImagePayload(String encoded) {
+    if (!encoded.startsWith('J7r') || !encoded.endsWith('nQ')) {
+      throw const SourceException('章节图片数据格式无效');
+    }
+    final middle = encoded.substring(3, encoded.length - 2);
+    final diff = middle.length - 5;
+    if (diff <= 0) throw const SourceException('章节图片数据长度不足');
+    final size = (diff + 2) ~/ 3;
+    if (size <= 0 || size * 2 + 5 > middle.length) {
+      throw const SourceException('章节图片数据分段无效');
+    }
+    final segA = middle.substring(0, size);
+    final delimA = middle.substring(size, size + 2);
+    final segB = middle.substring(size + 2, size + 2 + size);
+    final delimB = middle.substring(size + 2 + size, size + 2 + size + 3);
+    final segC = middle.substring(size + 2 + size + 3);
+    if (delimA != 'kD' || delimB != 'W4s' || segC.length != diff - size * 2) {
+      throw const SourceException('章节图片数据分隔标记无效');
+    }
+    final combined = segC + segA + segB;
+    final chunks = <String>[];
+    for (var start = 0; start < combined.length; start += 7) {
+      var chunk = combined.substring(
+        start,
+        start + 7 > combined.length ? combined.length : start + 7,
+      );
+      if ((start ~/ 7) % 2 == 1) {
+        chunk = chunk.split('').reversed.join();
+      }
+      chunks.add(chunk);
+    }
+    const altAlphabet =
+        '_-9876543210abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    const stdAlphabet =
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    final mapped = StringBuffer();
+    for (final ch in chunks.join().split('')) {
+      final idx = altAlphabet.indexOf(ch);
+      if (idx < 0) throw const SourceException('章节图片数据字符无效');
+      mapped.write(stdAlphabet[idx]);
+    }
+    final raw = SourceUtils.decodeBase64Loose(mapped.toString(), urlsafe: true);
+    final dynamic payload = jsonDecode(utf8.decode(raw));
+    final List<dynamic> rows;
+    if (payload is List) {
+      rows = payload;
+    } else if (payload is Map && payload['images'] is List) {
+      rows = payload['images'] as List;
+    } else {
+      rows = const [];
+    }
+    final parsed = <({int order, String url})>[];
+    for (var i = 0; i < rows.length; i++) {
+      final item = rows[i];
+      String url = '';
+      var order = i + 1;
+      if (item is String) {
+        url = item.trim();
+      } else if (item is Map) {
+        url = _stringValue(item['url'] ?? item['src']).trim();
+        order = int.tryParse(_stringValue(item['order'])) ?? (i + 1);
+      }
+      if (url.isNotEmpty) parsed.add((order: order, url: url));
+    }
+    parsed.sort((a, b) => a.order.compareTo(b.order));
+    return parsed.map((e) => e.url).toList();
+  }
+
+  List<String> _decodeApikkImages(Map<String, dynamic> spec, _FetchedDoc doc) {
+    dynamic encoded = _jsonPath(doc.data, spec['path'] as String? ?? '');
+    if (encoded is Map) encoded = encoded['images'];
+    if (encoded is! String || encoded.trim().isEmpty) {
+      throw const SourceException('章节图片数据缺失');
+    }
+    final paths = _decodeApikkImagePayload(encoded.trim());
+    final hostsRaw = spec['hosts'];
+    final hosts = hostsRaw is Map ? hostsRaw : const <dynamic, dynamic>{};
+    final linePath = spec['linePath'];
+    final line = linePath is String
+        ? _stringValue(_jsonPath(doc.data, linePath)).trim()
+        : '';
+    var host = (hosts[line] ?? hosts['default'] ?? hosts[1] ?? '')
+        .toString()
+        .trim();
+    host = host.replaceAll(RegExp(r'/+$'), '');
+    final out = <String>[];
+    for (final path in paths) {
+      var url = path.trim();
+      if (url.isEmpty) continue;
+      if (url.startsWith('//')) {
+        url = 'https:$url';
+      } else if (!url.startsWith('http://') && !url.startsWith('https://')) {
+        if (host.isEmpty) continue;
+        url = '$host/${url.replaceAll(RegExp(r'^/+'), '')}';
+      }
+      if (SourceUtils.isHttpUrl(url) && !out.contains(url)) out.add(url);
+    }
+    if (out.isEmpty) throw const SourceException('章节图片列表为空');
+    return out;
+  }
+
+  String _decodeJsString(String raw) {
+    var s = raw.replaceAll(r"\'", "'");
+    try {
+      final decoded = jsonDecode('"' + s.replaceAll('"', r'\"') + '"');
+      if (decoded is String) return decoded;
+    } catch (_) {}
+    final out = StringBuffer();
+    for (var i = 0; i < s.length; i++) {
+      final ch = s[i];
+      if (ch != '\\' || i + 1 >= s.length) {
+        out.write(ch);
+        continue;
+      }
+      final next = s[++i];
+      if (next == 'u' && i + 4 < s.length) {
+        final code = int.tryParse(s.substring(i + 1, i + 5), radix: 16);
+        if (code != null) {
+          out.writeCharCode(code);
+          i += 4;
+          continue;
+        }
+      }
+      switch (next) {
+        case 'n':
+          out.write('\n');
+          break;
+        case 'r':
+          out.write('\r');
+          break;
+        case 't':
+          out.write('\t');
+          break;
+        case 'b':
+          out.write('\b');
+          break;
+        case 'f':
+          out.write('\f');
+          break;
+        case '/':
+          out.write('/');
+          break;
+        case '\\':
+          out.write('\\');
+          break;
+        case "'":
+          out.write("'");
+          break;
+        default:
+          out.write(next);
+      }
+    }
+    return out.toString();
+  }
+
+  Uint8List _hexToBytes(String hex) {
+    final cleaned = hex.replaceAll(RegExp(r'\s+'), '');
+    if (cleaned.isEmpty || cleaned.length.isOdd) {
+      throw const SourceException('解密密钥格式无效');
+    }
+    final out = Uint8List(cleaned.length ~/ 2);
+    for (var i = 0; i < out.length; i++) {
+      final byte = int.tryParse(cleaned.substring(i * 2, i * 2 + 2), radix: 16);
+      if (byte == null) throw const SourceException('解密密钥格式无效');
+      out[i] = byte;
+    }
+    return out;
+  }
+
+  /// 从章节 HTML 中解密内嵌图片参数（AES-CBC + Base64 的 params）。
+  List<String> _decodeEmbeddedImages(
+    Map<String, dynamic> spec,
+    String text,
+    String baseUrl,
+  ) {
+    final type = (spec['type'] as String? ?? '').toLowerCase();
+    if (type != 'aes-params-json') {
+      throw SourceException('不支持的嵌入图片解码方式：$type');
+    }
+    final pattern = spec['pattern'] as String? ?? '';
+    final match = RegExp(pattern, dotAll: true).firstMatch(text);
+    if (match == null) throw const SourceException('章节页面缺少图片参数');
+    final raw = match.group(1) ?? '';
+    final decodedText = _decodeJsString(raw);
+    final Uint8List blob;
+    final dynamic data;
+    try {
+      blob = SourceUtils.decodeBase64Loose(decodedText);
+      final key = _hexToBytes(spec['keyHex'] as String? ?? '');
+      final plain = SourceUtils.aesCbcDecrypt(key, blob);
+      data = jsonDecode(utf8.decode(plain));
+    } catch (e) {
+      if (e is SourceException) rethrow;
+      throw const SourceException('章节图片参数解密失败');
+    }
+    if (data is! Map) throw const SourceException('章节图片参数解析失败');
+    final imagesKey = spec['imagesPath'] as String? ?? 'chapter_images';
+    final rawImages = data[imagesKey];
+    if (rawImages is! List) throw const SourceException('章节图片列表为空');
+
+    dynamic hostValue;
+    final domainPath = spec['domainPath'] as String?;
+    final hostsPath = spec['hostsPath'] as String?;
+    if (domainPath != null && domainPath.isNotEmpty) {
+      hostValue = data[domainPath];
+    }
+    if (hostValue == null || _stringValue(hostValue).trim().isEmpty) {
+      if (hostsPath != null && hostsPath.isNotEmpty) {
+        final hosts = data[hostsPath];
+        if (hosts is List && hosts.isNotEmpty) {
+          hostValue = hosts.first;
+        } else if (hosts is String) {
+          hostValue = hosts;
+        }
+      }
+    }
+    if (hostValue == null || _stringValue(hostValue).trim().isEmpty) {
+      hostValue = data['cdnurl'];
+    }
+    final host = _stringValue(hostValue).trim().replaceAll(RegExp(r'/+$'), '');
+    final base64Key = spec['base64Path'] as String? ?? 'images_base64';
+    final useBase64 = data[base64Key] == true;
+    final out = <String>[];
+    for (final rawItem in rawImages) {
+      var item = _stringValue(rawItem).trim();
+      if (item.isEmpty) continue;
+      if (useBase64) {
+        try {
+          item = utf8.decode(SourceUtils.decodeBase64Loose(item)).trim();
+        } catch (_) {
+          continue;
+        }
+        if (item.isEmpty) continue;
+      }
+      final lower = item.toLowerCase();
+      if (lower.startsWith('data:') ||
+          lower.startsWith('javascript:') ||
+          lower.startsWith('mailto:')) {
+        continue;
+      }
+      if (item.startsWith('//')) {
+        item = 'https:$item';
+      } else if (!item.startsWith('http://') && !item.startsWith('https://')) {
+        if (host.isNotEmpty) {
+          item = '$host/${item.replaceAll(RegExp(r'^/+'), '')}';
+        } else {
+          item = SourceUtils.absoluteUrl(baseUrl, item) ?? item;
+        }
+      }
+      if (SourceUtils.isHttpUrl(item) && !out.contains(item)) out.add(item);
+    }
+    if (out.isEmpty) throw const SourceException('章节图片列表为空');
+    return out;
+  }
 
   dynamic _jsonPath(dynamic root, String path) {
     final p = path.trim();
@@ -384,8 +678,7 @@ class ScriptComicSource implements ComicSource {
     final classAll = filters['classContainsAll'];
     if (classAll is List) {
       for (final token in classAll) {
-        if (token is String &&
-            !SourceUtils.hasClassContaining(el, token)) {
+        if (token is String && !SourceUtils.hasClassContaining(el, token)) {
           return false;
         }
       }
@@ -440,7 +733,9 @@ class ScriptComicSource implements ComicSource {
       if (!matched) return false;
     }
     final hrefNot = filters['hrefNotRegex'];
-    if (hrefNot is String && hrefNot.isNotEmpty && RegExp(hrefNot).hasMatch(href)) {
+    if (hrefNot is String &&
+        hrefNot.isNotEmpty &&
+        RegExp(hrefNot).hasMatch(href)) {
       return false;
     }
     if (hrefNot is List) {
@@ -930,9 +1225,10 @@ class ScriptComicSource implements ComicSource {
         ? Map<String, dynamic>.from(fieldsRaw)
         : <String, dynamic>{};
     final result = <SourceComicSummary>[];
+    final seenIds = <String>{};
     for (final item in rawItems) {
       final idValue = _resolveField(fields['id'], item, ctx);
-      if (idValue.isEmpty) continue;
+      if (idValue.isEmpty || !seenIds.add(idValue)) continue;
       final titleValue = _resolveField(fields['title'], item, ctx);
       if (titleValue.isEmpty) continue;
       result.add(
@@ -964,7 +1260,12 @@ class ScriptComicSource implements ComicSource {
       'keywordUrl': Uri.encodeQueryComponent(kw),
     };
     final doc = await _fetchDoc(Map<String, dynamic>.from(requestSpec), vars);
-    return _parseSummaryList(doc, searchCfg, vars, fallbackFields: _searchFields());
+    return _parseSummaryList(
+      doc,
+      searchCfg,
+      vars,
+      fallbackFields: _searchFields(),
+    );
   }
 
   @override
@@ -1034,7 +1335,12 @@ class ScriptComicSource implements ComicSource {
           : '',
     };
     final doc = await _fetchDoc(Map<String, dynamic>.from(requestRaw), vars);
-    return _parseSummaryList(doc, homeCfg, vars, fallbackFields: _searchFields());
+    return _parseSummaryList(
+      doc,
+      homeCfg,
+      vars,
+      fallbackFields: _searchFields(),
+    );
   }
 
   @override
@@ -1059,8 +1365,10 @@ class ScriptComicSource implements ComicSource {
       );
       final url = SourceUtils.absoluteUrl(script.baseUrl, rendered) ?? rendered;
       final headers = _requestHeaders(requestSpec);
-      final timeout =
-          ((cfg?['timeoutSeconds'] as num?)?.toInt() ?? 8).clamp(3, 15);
+      final timeout = ((cfg?['timeoutSeconds'] as num?)?.toInt() ?? 8).clamp(
+        3,
+        15,
+      );
       final resp = await _sendWithRetry(
         url,
         headers,
@@ -1099,15 +1407,24 @@ class ScriptComicSource implements ComicSource {
       throw const SourceScriptException('detail.request 配置缺失');
     }
 
+    final detailVars = Map<String, String>.from(vars);
+    final extractVars = detailCfg['extractVars'];
+    if (extractVars is Map) {
+      _extractVarsFromText(extractVars, infoDoc.text, detailVars);
+    }
+
     _FetchedDoc chaptersDoc;
     final chaptersReq = detailCfg['chaptersRequest'];
     if (chaptersReq is Map) {
-      chaptersDoc = await _fetchDoc(Map<String, dynamic>.from(chaptersReq), vars);
+      chaptersDoc = await _fetchDoc(
+        Map<String, dynamic>.from(chaptersReq),
+        detailVars,
+      );
     } else {
       chaptersDoc = infoDoc;
     }
 
-    final infoCtx = _Ctx(vars, infoDoc.url, json: infoDoc.json);
+    final infoCtx = _Ctx(detailVars, infoDoc.url, json: infoDoc.json);
     final fieldsRaw = detailCfg['fields'];
     final fields = fieldsRaw is Map
         ? Map<String, dynamic>.from(fieldsRaw)
@@ -1117,43 +1434,76 @@ class ScriptComicSource implements ComicSource {
     if (title.isEmpty) title = '漫画';
     final author = _resolveField(fields['author'], infoScope, infoCtx);
     final coverUrl = _resolveField(fields['coverUrl'], infoScope, infoCtx);
-    final description = _resolveField(fields['description'], infoScope, infoCtx);
+    final description = _resolveField(
+      fields['description'],
+      infoScope,
+      infoCtx,
+    );
     final tags = _evaluateList(fields['tags'], infoScope, infoCtx);
 
     final chaptersCfgRaw = detailCfg['chapters'];
     final chapters = <SourceChapter>[];
     if (chaptersCfgRaw is Map) {
       final chaptersCfg = Map<String, dynamic>.from(chaptersCfgRaw);
-      final chCtx = _Ctx(
-        vars,
-        chaptersDoc.url,
-        json: chaptersDoc.json,
-      );
+      final chCtx = _Ctx(detailVars, chaptersDoc.url, json: chaptersDoc.json);
       var rawItems = _extractItems(chaptersDoc, chaptersCfg['items'], chCtx);
 
       final sortSpec = chaptersCfg['sort'];
-      if (sortSpec is Map && chaptersDoc.json && rawItems.length > 1) {
-        final path = sortSpec['path'] as String? ?? '';
+      if (sortSpec is Map && rawItems.length > 1) {
         final descending =
             (sortSpec['order'] as String? ?? 'asc').toLowerCase() == 'desc';
         final indexed = <({int pos, dynamic item})>[];
         for (var i = 0; i < rawItems.length; i++) {
           indexed.add((pos: i, item: rawItems[i]));
         }
-        indexed.sort((a, b) {
-          final av = _jsonPath(a.item, path);
-          final bv = _jsonPath(b.item, path);
-          int cmp;
-          final an = num.tryParse(_stringValue(av));
-          final bn = num.tryParse(_stringValue(bv));
-          if (an != null && bn != null) {
-            cmp = an.compareTo(bn);
-          } else {
-            cmp = _stringValue(av).compareTo(_stringValue(bv));
+        if (chaptersDoc.json) {
+          final path = sortSpec['path'] as String? ?? '';
+          indexed.sort((a, b) {
+            final av = _jsonPath(a.item, path);
+            final bv = _jsonPath(b.item, path);
+            int cmp;
+            final an = num.tryParse(_stringValue(av));
+            final bn = num.tryParse(_stringValue(bv));
+            if (an != null && bn != null) {
+              cmp = an.compareTo(bn);
+            } else {
+              cmp = _stringValue(av).compareTo(_stringValue(bv));
+            }
+            if (cmp == 0) cmp = a.pos.compareTo(b.pos);
+            return descending ? -cmp : cmp;
+          });
+        } else {
+          final attr = sortSpec['attr'] as String? ?? 'href';
+          final pattern = sortSpec['regex'] as String? ?? '';
+          final group = (sortSpec['group'] as num?)?.toInt() ?? 1;
+          String sortKey(dynamic item) {
+            if (item is! Element) return '';
+            var value = item.attributes[attr] ?? '';
+            if (pattern.isNotEmpty) {
+              final match = RegExp(pattern, dotAll: true).firstMatch(value);
+              if (match == null) return '';
+              value = group >= 0 && group <= match.groupCount
+                  ? (match.group(group) ?? '')
+                  : (match.group(0) ?? '');
+            }
+            return value.trim();
           }
-          if (cmp == 0) cmp = a.pos.compareTo(b.pos);
-          return descending ? -cmp : cmp;
-        });
+
+          indexed.sort((a, b) {
+            final av = sortKey(a.item);
+            final bv = sortKey(b.item);
+            int cmp;
+            final an = num.tryParse(av);
+            final bn = num.tryParse(bv);
+            if (an != null && bn != null) {
+              cmp = an.compareTo(bn);
+            } else {
+              cmp = av.compareTo(bv);
+            }
+            if (cmp == 0) cmp = a.pos.compareTo(b.pos);
+            return descending ? -cmp : cmp;
+          });
+        }
         rawItems = indexed.map((e) => e.item).toList();
       }
 
@@ -1169,23 +1519,22 @@ class ScriptComicSource implements ComicSource {
       final chFields = chFieldsRaw is Map
           ? Map<String, dynamic>.from(chFieldsRaw)
           : <String, dynamic>{};
+      final seenChapterIds = <String>{};
       for (var i = 0; i < rawItems.length; i++) {
         final item = rawItems[i];
-        final itemVars = Map<String, String>.from(vars)
-          ..['index'] = '${i + 1}'
+        final itemVars = Map<String, String>.from(detailVars)
+          ..['index'] = '${chapters.length + 1}'
           ..['page'] = '1';
-        final itemCtx = _Ctx(
-          itemVars,
-          chaptersDoc.url,
-          json: chaptersDoc.json,
-        );
+        final itemCtx = _Ctx(itemVars, chaptersDoc.url, json: chaptersDoc.json);
         final chId = _resolveField(chFields['id'], item, itemCtx);
-        if (chId.isEmpty) continue;
+        if (chId.isEmpty || !seenChapterIds.add(chId)) continue;
         var chTitle = _resolveField(chFields['title'], item, itemCtx);
         if (chTitle.isEmpty) chTitle = '第${chapters.length + 1}话';
         final locked = _evalLocked(chFields['locked'], item, itemCtx);
         final imageCount =
-            int.tryParse(_resolveField(chFields['imageCount'], item, itemCtx)) ??
+            int.tryParse(
+              _resolveField(chFields['imageCount'], item, itemCtx),
+            ) ??
             0;
         chapters.add(
           SourceChapter(
@@ -1229,6 +1578,10 @@ class ScriptComicSource implements ComicSource {
         ? ((pagination['maxPages'] as num?)?.toInt() ?? 200)
         : 1;
     final followRedirect = imagesCfg['followRedirect'];
+    final extractVars = imagesCfg['extractVars'];
+    final apiRequestRaw = imagesCfg['apiRequest'];
+    final decodeRaw = imagesCfg['decode'];
+    final embeddedRaw = imagesCfg['embedded'];
     final result = <SourceImage>[];
     final seen = <String>{};
 
@@ -1245,8 +1598,7 @@ class ScriptComicSource implements ComicSource {
 
       if (followRedirect is Map && !doc.json) {
         final regexStr = followRedirect['regex'] as String?;
-        final maxHops =
-            (followRedirect['maxHops'] as num?)?.toInt() ?? 3;
+        final maxHops = (followRedirect['maxHops'] as num?)?.toInt() ?? 3;
         if (regexStr != null && regexStr.isNotEmpty) {
           for (var hop = 0; hop < maxHops; hop++) {
             final m = RegExp(regexStr, dotAll: true).firstMatch(doc.text);
@@ -1258,7 +1610,46 @@ class ScriptComicSource implements ComicSource {
         }
       }
 
-      final ctx = _Ctx(vars, doc.url, json: doc.json);
+      final pageVars = Map<String, String>.from(vars);
+      if (extractVars is Map && !doc.json) {
+        _extractVarsFromText(extractVars, doc.text, pageVars);
+      }
+
+      if (embeddedRaw is Map) {
+        final urls = _decodeEmbeddedImages(
+          Map<String, dynamic>.from(embeddedRaw),
+          doc.text,
+          doc.url,
+        );
+        for (final url in urls) {
+          if (seen.add(url)) result.add(SourceImage(url: url));
+        }
+        break;
+      }
+
+      if (apiRequestRaw is Map) {
+        doc = await _fetchDoc(
+          Map<String, dynamic>.from(apiRequestRaw),
+          pageVars,
+        );
+      }
+
+      if (decodeRaw is Map) {
+        final type = (decodeRaw['type'] as String? ?? '').toLowerCase();
+        if (type != 'apikk-image-payload') {
+          throw SourceException('不支持的章节图片解码方式：$type');
+        }
+        final urls = _decodeApikkImages(
+          Map<String, dynamic>.from(decodeRaw),
+          doc,
+        );
+        for (final url in urls) {
+          if (seen.add(url)) result.add(SourceImage(url: url));
+        }
+        break;
+      }
+
+      final ctx = _Ctx(pageVars, doc.url, json: doc.json);
       final rawItems = _extractItems(doc, imagesCfg['items'], ctx);
       for (final item in rawItems) {
         final url = _resolveField(fields['url'], item, ctx);
@@ -1344,7 +1735,9 @@ class ScriptComicSource implements ComicSource {
         } else if (keyBase64 is String && keyBase64.isNotEmpty) {
           key = SourceUtils.decodeBase64Loose(keyBase64);
         } else {
-          throw const SourceScriptException('imageDecrypt 缺少 keyUtf8/keyBase64');
+          throw const SourceScriptException(
+            'imageDecrypt 缺少 keyUtf8/keyBase64',
+          );
         }
         final ivLength = (decrypt['ivLength'] as num?)?.toInt() ?? 16;
         final plain = SourceUtils.aesCbcDecrypt(key, bytes, ivLength: ivLength);

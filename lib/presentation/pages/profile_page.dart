@@ -4,6 +4,7 @@ import '../../core/utils/transfer_manager.dart';
 import '../../core/utils/app_navigator.dart';
 import '../../core/themes/theme_controller.dart';
 import 'download_manager_page.dart';
+import 'favorites_page.dart';
 import 'preferences_page.dart';
 import 'settings_page.dart';
 import 'source_search_page.dart';
@@ -165,9 +166,26 @@ class _ProfilePageState extends State<ProfilePage> {
                     _buildMenuItem(
                       icon: Icons.public,
                       title: '在线漫画源',
-                      subtitle: '漫蛙1/2/3 / 拷贝漫画 / 漫画1234 · 分类浏览与导入站点脚本',
+                      subtitle:
+                          '漫蛙1/2/3 / 拷贝漫画 / 漫画1234 / 小包子 / G社漫画 / 好多漫 · 分类浏览与导入站点脚本',
                       onTap: () {
                         AppNavigator.push(context, const SourceSearchPage());
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                color: c.cardBackground,
+                margin: const EdgeInsets.only(bottom: 10),
+                child: Column(
+                  children: [
+                    _buildMenuItem(
+                      icon: Icons.star_outline_rounded,
+                      title: '我的收藏',
+                      subtitle: '在线阅读收藏，点击回到上次阅读位置',
+                      onTap: () {
+                        AppNavigator.push(context, const FavoritesPage());
                       },
                     ),
                   ],

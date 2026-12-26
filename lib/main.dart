@@ -9,6 +9,7 @@ import 'core/utils/download_manager.dart';
 import 'core/themes/app_colors.dart';
 import 'core/themes/theme_controller.dart';
 import 'core/utils/app_config.dart';
+import 'core/utils/online_reading_manager.dart';
 import 'core/utils/reading_duration.dart';
 import 'presentation/pages/home_page.dart';
 import 'presentation/pages/history_page.dart';
@@ -39,6 +40,8 @@ Future<void> main() async {
   }
   // 加载内置站点脚本 + 用户导入的站点脚本（软件与站点规则分离）
   await SourceRegistry.ensureLoaded();
+  // 加载在线阅读历史/收藏
+  await OnlineReadingManager.instance.init();
   // 恢复后台下载队列（上次退出时未完成的任务会自动继续，已下载图片跳过）
   await DownloadManager.instance.init();
   runApp(const MyApp());

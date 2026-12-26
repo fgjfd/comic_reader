@@ -117,8 +117,15 @@ HTML 时 `items` / `fields` 使用元素选择器（见下）。
 ```
 
 - `request` 用于单请求详情；`infoRequest` + `chaptersRequest` 可拆成两次请求（如漫蛙）。
+- `detail.extractVars` 可从 `infoRequest` 响应文本提取变量，供 `chaptersRequest` 和字段模板使用，例如：
+  ```json
+  "extractVars": { "mid": { "regex": "data-mid=[\"']([0-9]+)[\"']", "group": 1 } }
+  ```
+  随后 `chaptersRequest.url` 可使用 `{{mid}}`；章节字段 `prefix` 可使用 `{{id}}`（如拼接完整章节 URL）。
+- 章节 `sort`：JSON 响应使用 `path`（如 `attributes.order`）；HTML 列表可使用
+  `{"attr": "href", "regex": "/([0-9]+)\\.html$", "group": 1, "order": "asc"}`。
+- 章节字段 `id` 支持绝对地址或相对地址（引擎会按详情/脚本 URL 自动绝对化）；重复章节 id 自动去重。
 - 章节字段 `locked` 支持 `any` / `all` / `truthy` / `equals` / `greaterThan` / `lessThan`。
-- 章节 `id` 支持绝对地址或相对地址（引擎会按详情/脚本 URL 自动绝对化）。
 
 ## images
 
@@ -138,6 +145,19 @@ HTML 时 `items` / `fields` 使用元素选择器（见下）。
 
 - `followRedirect.regex` 的第 1 个捕获组作为跳转目标，最多跟随 `maxHops` 次（用于章节提示页 `location.replace`）。
 - 分页默认只取第 1 页；配置 `pagination` 后按 JSON 里的总页数循环，最多 `maxPages` 页。
+- `extractVars`：从章节 HTML 响应中按正则提取变量（如 `data-ms` / `data-cs`），供后续 `apiRequest` 使用：
+  ```json
+  "extractVars": {
+    "ms": { "regex": "data-ms=[\"']([^\"']+)[\"']", "group": 1 }
+  },
+  "apiRequest": { "url": "https://v2.apikk.top/api/v2/chapter/getinfo?m={{ms}}&c={{cs}}", "format": "json" }
+  ```
+- `decode`（`type: "apikk-image-payload"`）：解码 `J7r...nQ` 混淆图片列表并补全 CDN 域名：
+  `path` 为混淆字符串 JSON 路径，`linePath` 为线路号路径，`hosts` 为线路号到域名的映射、`default` 兜底
+  （小包子/G社漫画使用）。
+- `embedded`（`type: "aes-params-json"`）：从章节 HTML 匹配内嵌 `params` 字符串，经 JS 转义还原、Base64、
+  AES-CBC（`keyHex`，数据前 16 字节为 IV、PKCS7）解密为 JSON，再根据 `imagesPath`/`hostsPath`/`domainPath`/`base64Path`
+  拼接图片地址（好多漫使用）。
 
 ## 字段选择器（HTML / JSON 通用能力）
 

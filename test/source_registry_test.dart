@@ -26,7 +26,16 @@ void main() {
     }
     expect(
       sources.map((s) => s.id),
-      unorderedEquals(<String>['manwa1', 'manwa2', 'manwa3', 'caigle', 'wmh']),
+      unorderedEquals(<String>[
+        'manwa1',
+        'manwa2',
+        'manwa3',
+        'caigle',
+        'wmh',
+        'baozimh',
+        'gmh',
+        'haoduoman',
+      ]),
     );
   });
 }
