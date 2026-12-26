@@ -1,6 +1,7 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import '../../core/models/comic_model.dart';
 import '../../core/utils/comic_manager.dart';
+import '../../core/utils/comic_merge_service.dart';
 import '../../core/utils/bookmark_manager.dart';
 import '../../core/themes/theme_controller.dart';
 import '../widgets/book_detail_view.dart';
@@ -10,8 +11,13 @@ import 'comic_view_page.dart';
 /// 漫画详情页
 class ComicDetailPage extends StatefulWidget {
   final Comic comic;
+  final VoidCallback? onLibraryChanged;
 
-  const ComicDetailPage({super.key, required this.comic});
+  const ComicDetailPage({
+    super.key,
+    required this.comic,
+    this.onLibraryChanged,
+  });
 
   @override
   State<ComicDetailPage> createState() => _ComicDetailPageState();
@@ -63,8 +69,13 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
         foregroundColor: c.appBarForeground,
         shadowColor: Colors.transparent,
         actions: [
-          // 阅读状态菜单：阅读完毕 / 阅读中 / 删除本书
-          ReadingStatusMenu(comic: _comic),
+          // 阅读状态菜单：阅读完毕 / 阅读中 / 导入同名章节（仅下载漫画） / 删除本书
+          ReadingStatusMenu(
+            comic: _comic,
+            onImportSameName: ComicMergeService.isDownloadedComic(_comic)
+                ? _importSameNameChapters
+                : null,
+          ),
         ],
       ),
       body: Container(
@@ -157,6 +168,126 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
         );
       },
     );
+  }
+
+  Future<Comic?> _selectSameNameComic(List<Comic> candidates) {
+    final c = _themeController.colors;
+    return showDialog<Comic>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          backgroundColor: c.cardBackground,
+          title: const Text('选择其他同名漫画'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: candidates.length,
+              itemBuilder: (context, index) {
+                final item = candidates[index];
+                return ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.menu_book_rounded, color: c.accent),
+                  title: Text(
+                    item.name,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: c.primaryText,
+                    ),
+                  ),
+                  subtitle: Text(
+                    '${item.sourceName ?? '未知来源'} · ${item.chapters.length} 章',
+                    style: TextStyle(fontSize: 12, color: c.secondaryText),
+                  ),
+                  onTap: () => Navigator.of(dialogContext).pop(item),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('取消'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<bool?> _confirmImportMerge(Comic source, ComicMergePlan plan) {
+    final c = _themeController.colors;
+    return showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          backgroundColor: c.cardBackground,
+          title: const Text('导入同名漫画章节'),
+          content: Text(
+            '将《${source.name}》中缺失的 ${plan.chaptersToImport.length} 章导入到《${_comic.name}》。\n\n'
+            '已存在的 ${plan.duplicateCount} 章会自动跳过；导入成功后移除源漫画《${source.name}》，当前漫画保持原名、封面和阅读进度。',
+            style: TextStyle(fontSize: 13.5, height: 1.5, color: c.primaryText),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('开始导入'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _importSameNameChapters() async {
+    await comicManager.loadComics();
+    if (!mounted) return;
+    final candidates = ComicMergeService.findCandidateComics(_comic);
+    if (candidates.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('未找到其他同名下载漫画')));
+      return;
+    }
+    final source = await _selectSameNameComic(candidates);
+    if (source == null || !mounted) return;
+    final plan = ComicMergeService.buildPlan(_comic, source);
+    if (plan.chaptersToImport.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('《${source.name}》没有可导入的新章节（均已存在）')),
+      );
+      return;
+    }
+    final confirmed = await _confirmImportMerge(source, plan);
+    if (confirmed != true || !mounted) return;
+    try {
+      final merged = await ComicMergeService.mergeInto(
+        target: _comic,
+        source: source,
+      );
+      if (!mounted) return;
+      setState(() => _comic = merged);
+      widget.onLibraryChanged?.call();
+      await _loadBookmarks();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '已从《${source.name}》导入 ${plan.chaptersToImport.length} 章',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('合并同名漫画失败：$e')));
+    }
   }
 
   Future<void> _continueReading() async {

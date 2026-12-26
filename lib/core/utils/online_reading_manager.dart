@@ -309,6 +309,39 @@ class OnlineReadingManager extends ChangeNotifier {
     await _saveNow();
   }
 
+  /// 删除与指定书架漫画对应的在线阅读历史/收藏。
+  ///
+  /// 优先按来源 ID 精确匹配，同时按书名兼容其他来源的同名记录。
+  Future<void> removeForComic({
+    String? sourceId,
+    String? comicId,
+    String? title,
+  }) async {
+    await ensureLoaded();
+    final normalizedSource = sourceId?.trim() ?? '';
+    final normalizedComic = comicId?.trim() ?? '';
+    final normalizedTitle = title?.trim() ?? '';
+    final hasSourceIdentity =
+        normalizedSource.isNotEmpty && normalizedComic.isNotEmpty;
+    final keys = _entries.values
+        .where((e) {
+          if (hasSourceIdentity) {
+            return e.sourceId == normalizedSource &&
+                e.comicId == normalizedComic;
+          }
+          return normalizedTitle.isNotEmpty &&
+              e.title.trim() == normalizedTitle;
+        })
+        .map((e) => e.key)
+        .toList();
+    if (keys.isEmpty) return;
+    for (final key in keys) {
+      _entries.remove(key);
+    }
+    notifyListeners();
+    await _saveNow();
+  }
+
   void _scheduleSave() {
     _dirty = true;
     _saveTimer?.cancel();

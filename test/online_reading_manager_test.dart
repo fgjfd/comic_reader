@@ -4,7 +4,9 @@ import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:comic/core/models/comic_model.dart';
 import 'package:comic/core/sources/comic_source.dart';
+import 'package:comic/core/utils/comic_manager.dart';
 import 'package:comic/core/utils/online_reading_manager.dart';
 
 class _FakeSource implements ComicSource {
@@ -210,5 +212,50 @@ void main() {
     );
     expect(manager.favoriteEntries, hasLength(2));
     expect(manager.favoriteEntries.first.comicId, detail2.id);
+  });
+
+  test('删除书架漫画时同步清理对应在线阅读历史和收藏', () async {
+    await manager.recordReading(
+      source: source,
+      detail: _detail,
+      chapter: _ch1,
+      chapterIndex: 0,
+      imageIndex: 2,
+      scrollProgress: 0.4,
+    );
+    await manager.toggleFavorite(
+      source: source,
+      detail: _detail,
+      chapter: _ch1,
+      chapterIndex: 0,
+      imageIndex: 2,
+      scrollProgress: 0.4,
+    );
+    expect(manager.historyEntries, hasLength(1));
+    expect(manager.favoriteEntries, hasLength(1));
+
+    final comicManager = ComicManager();
+    await comicManager.loadComics();
+    comicManager.comics.clear();
+    final localComic = Comic(
+      _detail.title,
+      const [],
+      sourceId: source.id,
+      sourceComicId: _detail.id,
+      sourceName: source.name,
+    );
+    comicManager.comics.add(localComic);
+    final beforeRevision = comicManager.libraryRevision.value;
+
+    await comicManager.removeComic(comicManager.comics.indexOf(localComic));
+
+    expect(comicManager.comics, isEmpty);
+    expect(
+      comicManager.libraryRevision.value,
+      greaterThan(beforeRevision),
+      reason: '书架变更需要通知历史页刷新',
+    );
+    expect(manager.historyEntries, isEmpty);
+    expect(manager.favoriteEntries, isEmpty);
   });
 }

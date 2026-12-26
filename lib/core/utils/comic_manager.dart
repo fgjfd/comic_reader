@@ -11,6 +11,7 @@ import 'app_config.dart';
 import 'transfer_manager.dart';
 import 'bookmark_manager.dart';
 import 'group_manager.dart';
+import 'online_reading_manager.dart';
 
 /// 批量导入结果统计
 class BatchImportResult {
@@ -27,6 +28,13 @@ class ComicManager {
   bool isImporting = false;
   final BookmarkManager bookmarkManager = BookmarkManager();
   final GroupManager groupManager = GroupManager();
+
+  /// 书架内容变更通知（删除/合并/阅读进度变化等），供历史页、主页等刷新。
+  final ValueNotifier<int> libraryRevision = ValueNotifier<int>(0);
+
+  void _notifyLibraryChanged() {
+    libraryRevision.value++;
+  }
 
   /// 是否已从磁盘加载过漫画列表。
   /// 漫画的增删改都会直接修改内存中的 [comics] 并写盘，
@@ -69,6 +77,7 @@ class ComicManager {
     try {
       comics.add(comic);
       await saveComics();
+      _notifyLibraryChanged();
     } catch (e) {
       debugPrint('添加漫画失败: $e');
     }
@@ -134,23 +143,32 @@ class ComicManager {
     try {
       comics.add(comic);
       await saveComics();
+      _notifyLibraryChanged();
     } catch (e) {
       debugPrint('保存漫画失败: $e');
     }
   }
 
   Future<void> removeComic(int index) async {
-    if (index >= 0 && index < comics.length) {
-      try {
-        String comicName = comics[index].name;
-        await ComicService.deleteComic(comics, index);
-        await saveComics();
-        await bookmarkManager.deleteComicBookmarks(comicName);
-        // 与批量删除行为一致：从所有自定义分组中移除引用（防止悬空）
-        await groupManager.removeComicsFromAllGroups([comicName]);
-      } catch (e) {
-        debugPrint('删除漫画失败: $e');
-      }
+    if (index < 0 || index >= comics.length) return;
+    final removed = comics[index];
+    try {
+      final comicName = removed.name;
+      await ComicService.deleteComic(comics, index);
+      await saveComics();
+      await bookmarkManager.deleteComicBookmarks(comicName);
+      // 与批量删除行为一致：从所有自定义分组中移除引用（防止悬空）
+      await groupManager.removeComicsFromAllGroups([comicName]);
+      // 同步删除在线阅读历史/收藏中对应的记录
+      await OnlineReadingManager.instance.removeForComic(
+        sourceId: removed.sourceId,
+        comicId: removed.sourceComicId,
+        title: removed.name,
+      );
+    } catch (e) {
+      debugPrint('删除漫画失败: $e');
+    } finally {
+      _notifyLibraryChanged();
     }
   }
 
@@ -183,6 +201,7 @@ class ComicManager {
   Future<void> setReadingStatus(String comicName, String status) async {
     try {
       await ComicService.saveReadingStatus(comicName, status);
+      _notifyLibraryChanged();
     } catch (e) {
       debugPrint('设置阅读状态失败: $e');
     }
@@ -198,10 +217,12 @@ class ComicManager {
     // 从大到小删除，避免索引漂移
     final sorted = List<int>.from(indices)..sort((a, b) => b.compareTo(a));
     final names = <String>[];
+    final removedComics = <Comic>[];
     try {
       for (final i in sorted) {
         if (i >= 0 && i < comics.length) {
           names.add(comics[i].name);
+          removedComics.add(comics[i]);
           comics.removeAt(i);
         }
       }
@@ -211,8 +232,17 @@ class ComicManager {
         await bookmarkManager.deleteComicBookmarks(name);
       }
       await groupManager.removeComicsFromAllGroups(names);
+      for (final comic in removedComics) {
+        await OnlineReadingManager.instance.removeForComic(
+          sourceId: comic.sourceId,
+          comicId: comic.sourceComicId,
+          title: comic.name,
+        );
+      }
     } catch (e) {
       debugPrint('批量删除漫画失败: $e');
+    } finally {
+      _notifyLibraryChanged();
     }
   }
 
@@ -235,6 +265,7 @@ class ComicManager {
           deletedChapterNumber,
           updatedComic,
         );
+        _notifyLibraryChanged();
 
         return updatedComic;
       } catch (e) {
@@ -297,6 +328,7 @@ class ComicManager {
         chapterNumber,
         imageIndex,
       );
+      _notifyLibraryChanged();
     } catch (e) {
       debugPrint('保存阅读进度失败: $e');
     }
@@ -395,6 +427,7 @@ class ComicManager {
       await bookmarkManager.renameComicBookmarks(oldName, trimmed);
       // 4. 同步自定义分组中的名称
       await groupManager.renameComicInGroups(oldName, trimmed);
+      _notifyLibraryChanged();
     } catch (e) {
       debugPrint('重命名漫画失败: $e');
       throw Exception('重命名失败: $e');
@@ -462,6 +495,7 @@ class ComicManager {
       );
       comics[index] = newComic;
       await saveComics();
+      _notifyLibraryChanged();
     } catch (e) {
       debugPrint('更新封面失败: $e');
       throw Exception('更新封面失败: $e');

@@ -60,6 +60,7 @@ class _HistoryPageState extends State<HistoryPage> {
     super.initState();
     _themeController.addListener(_onThemeChanged);
     _onlineManager.addListener(_onOnlineChanged);
+    _comicManager.libraryRevision.addListener(_onLibraryChanged);
     _load();
   }
 
@@ -67,11 +68,16 @@ class _HistoryPageState extends State<HistoryPage> {
   void dispose() {
     _themeController.removeListener(_onThemeChanged);
     _onlineManager.removeListener(_onOnlineChanged);
+    _comicManager.libraryRevision.removeListener(_onLibraryChanged);
     super.dispose();
   }
 
   void _onThemeChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _onLibraryChanged() {
+    if (mounted) _load();
   }
 
   void _onOnlineChanged() {
@@ -128,7 +134,10 @@ class _HistoryPageState extends State<HistoryPage> {
     } else if (comic.isPdf) {
       AppNavigator.push(context, PdfDetailPage(comic: comic));
     } else {
-      AppNavigator.push(context, ComicDetailPage(comic: comic));
+      AppNavigator.push(
+        context,
+        ComicDetailPage(comic: comic, onLibraryChanged: _load),
+      );
     }
   }
 

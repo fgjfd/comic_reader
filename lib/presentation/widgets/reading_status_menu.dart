@@ -13,8 +13,13 @@ import '../../core/themes/theme_controller.dart';
 /// 默认阅读中；未手动标记时按自动规则（最后一章 + 95%）判定。
 class ReadingStatusMenu extends StatefulWidget {
   final Comic comic;
+  final Future<void> Function()? onImportSameName;
 
-  const ReadingStatusMenu({super.key, required this.comic});
+  const ReadingStatusMenu({
+    super.key,
+    required this.comic,
+    this.onImportSameName,
+  });
 
   @override
   State<ReadingStatusMenu> createState() => _ReadingStatusMenuState();
@@ -111,6 +116,9 @@ class _ReadingStatusMenuState extends State<ReadingStatusMenu> {
           case 'reading':
             _setStatus('reading');
             break;
+          case 'import_same_name':
+            widget.onImportSameName?.call();
+            break;
           case 'delete':
             _deleteComic();
             break;
@@ -152,6 +160,22 @@ class _ReadingStatusMenuState extends State<ReadingStatusMenu> {
             ],
           ),
         ),
+        if (widget.onImportSameName != null) ...[
+          const PopupMenuDivider(),
+          PopupMenuItem(
+            value: 'import_same_name',
+            child: Row(
+              children: [
+                Icon(Icons.merge_type_rounded, size: 20, color: c.iconColor),
+                const SizedBox(width: 12),
+                Text(
+                  '导入同名章节',
+                  style: TextStyle(fontSize: 15, color: c.primaryText),
+                ),
+              ],
+            ),
+          ),
+        ],
         const PopupMenuDivider(),
         PopupMenuItem(
           value: 'delete',

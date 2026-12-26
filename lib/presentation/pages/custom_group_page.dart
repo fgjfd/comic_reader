@@ -79,7 +79,17 @@ class _CustomGroupPageState extends State<CustomGroupPage> {
     } else if (comic.isPdf) {
       AppNavigator.push(context, PdfDetailPage(comic: comic));
     } else {
-      AppNavigator.push(context, ComicDetailPage(comic: comic));
+      AppNavigator.push(
+        context,
+        ComicDetailPage(
+          comic: comic,
+          onLibraryChanged: () {
+            if (!mounted) return;
+            setState(_refreshComics);
+            _loadFinished();
+          },
+        ),
+      );
     }
   }
 

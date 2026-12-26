@@ -86,12 +86,18 @@ class _HomePageState extends State<HomePage> {
     );
     _seenLibraryRevision = DownloadManager.instance.libraryRevision;
     DownloadManager.instance.addListener(_onDownloadChanged);
+    comicManager.libraryRevision.addListener(_onLibraryChanged);
+  }
+
+  void _onLibraryChanged() {
+    if (mounted) _loadComics();
   }
 
   @override
   void dispose() {
     _themeController.removeListener(_onThemeChanged);
     DownloadManager.instance.removeListener(_onDownloadChanged);
+    comicManager.libraryRevision.removeListener(_onLibraryChanged);
     super.dispose();
   }
 
@@ -441,7 +447,10 @@ class _HomePageState extends State<HomePage> {
     } else if (comic.isPdf) {
       AppNavigator.push(context, PdfDetailPage(comic: comic));
     } else {
-      AppNavigator.push(context, ComicDetailPage(comic: comic));
+      AppNavigator.push(
+        context,
+        ComicDetailPage(comic: comic, onLibraryChanged: _loadComics),
+      );
     }
   }
 

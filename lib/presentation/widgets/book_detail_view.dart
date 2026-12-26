@@ -55,6 +55,7 @@ class BookDetailView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = ThemeController().colors;
+    final compactActions = actions.length > 2;
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16.0),
       child: Column(
@@ -73,9 +74,9 @@ class BookDetailView extends StatelessWidget {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         for (final action in actions) ...[
-                          _buildActionCard(c, action),
+                          _buildActionCard(c, action, compact: compactActions),
                           if (action != actions.last)
-                            const SizedBox(height: 12),
+                            SizedBox(height: compactActions ? 6 : 12),
                         ],
                       ],
                     ),
@@ -162,11 +163,17 @@ class BookDetailView extends StatelessWidget {
 
   // ---------------- 操作卡 ----------------
 
-  Widget _buildActionCard(AppColorScheme c, BookAction action) {
+  Widget _buildActionCard(
+    AppColorScheme c,
+    BookAction action, {
+    bool compact = false,
+  }) {
     return GestureDetector(
       onTap: action.onTap,
       child: Container(
-        padding: const EdgeInsets.all(12.0),
+        padding: compact
+            ? const EdgeInsets.symmetric(horizontal: 10, vertical: 6)
+            : const EdgeInsets.all(12.0),
         decoration: BoxDecoration(
           color: c.iconBackground,
           borderRadius: BorderRadius.circular(8.0),
@@ -175,22 +182,28 @@ class BookDetailView extends StatelessWidget {
         child: Row(
           children: [
             Container(
-              width: 40,
-              height: 40,
+              width: compact ? 32 : 40,
+              height: compact ? 32 : 40,
               decoration: BoxDecoration(
                 color: c.cardBackground,
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(compact ? 16 : 20),
               ),
               child: Center(
-                child: Icon(action.icon, color: c.iconColor, size: 20),
+                child: Icon(
+                  action.icon,
+                  color: c.iconColor,
+                  size: compact ? 18 : 20,
+                ),
               ),
             ),
-            const SizedBox(width: 12),
+            SizedBox(width: compact ? 8 : 12),
             Expanded(
               child: Text(
                 action.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 16,
+                  fontSize: compact ? 14 : 16,
                   fontWeight: FontWeight.w500,
                   color: c.primaryText,
                 ),
