@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -249,6 +250,13 @@ class DownloadManager extends ChangeNotifier {
   /// 新书首批入库所需的成功章节数（不足时下载完整任务后入库）。
   static const int firstBatchChapters = 10;
 
+  static const MethodChannel _backgroundChannel = MethodChannel(
+    'com.example.comic/background_download',
+  );
+  bool _backgroundServiceRunning = false;
+  String? _lastBackgroundNotification;
+  DateTime _lastBackgroundUpdate = DateTime.fromMillisecondsSinceEpoch(0);
+
   final List<DownloadTask> _tasks = [];
   final Set<String> _cancelRequested = {};
   final Set<String> _threadSwitchRequested = {};
@@ -338,11 +346,13 @@ class DownloadManager extends ChangeNotifier {
           changed = true;
         }
       }
+      _syncBackgroundDownloadService();
       if (changed) notifyListeners();
     });
     if (_tasks.any((t) => t.status == DownloadTaskStatus.queued)) {
       unawaited(_pump());
     }
+    _syncBackgroundDownloadService(force: true);
   }
 
   Future<void> _load() async {
@@ -506,7 +516,92 @@ class DownloadManager extends ChangeNotifier {
     await _save(force: true);
     notifyListeners();
     unawaited(_pump());
+    _syncBackgroundDownloadService(force: true);
     return task;
+  }
+
+  /// 同步 Android 前台下载服务通知，保证 App 在后台或阅读页时下载不被系统暂停。
+  void _syncBackgroundDownloadService({bool force = false}) {
+    final active = _tasks
+        .where(
+          (t) =>
+              t.status == DownloadTaskStatus.downloading ||
+              t.status == DownloadTaskStatus.queued,
+        )
+        .toList();
+    if (active.isEmpty) {
+      if (_backgroundServiceRunning) {
+        _backgroundServiceRunning = false;
+        _lastBackgroundNotification = null;
+        unawaited(_invokeBackgroundMethod('stop'));
+      }
+      return;
+    }
+    final now = DateTime.now();
+    if (!force &&
+        _backgroundServiceRunning &&
+        now.difference(_lastBackgroundUpdate) <
+            const Duration(milliseconds: 900)) {
+      return;
+    }
+    final downloading = active
+        .where((t) => t.status == DownloadTaskStatus.downloading)
+        .toList();
+    final queuedCount = active.length - downloading.length;
+    final String message;
+    final int progress;
+    if (active.length == 1) {
+      final task = active.single;
+      final raw = task.status == DownloadTaskStatus.downloading
+          ? '《${task.title}》${task.statusMessage}'
+          : '《${task.title}》排队中';
+      message = raw.length > 60 ? '${raw.substring(0, 60)}…' : raw;
+      progress = task.plannedImages > 0
+          ? (task.progress * 100).clamp(0, 100).round()
+          : -1;
+    } else {
+      final planned = active.fold<int>(
+        0,
+        (sum, t) => sum + math.max(t.plannedImages, t.downloadedImages),
+      );
+      final downloaded = active.fold<int>(
+        0,
+        (sum, t) => sum + t.downloadedImages,
+      );
+      message = queuedCount > 0
+          ? '${downloading.length} 个任务下载中 · $queuedCount 个排队'
+          : '${downloading.length} 个任务同时下载中';
+      progress = planned > 0
+          ? ((downloaded / planned) * 100).clamp(0, 100).round()
+          : -1;
+    }
+    final signature = '鲸阅后台下载|$message|$progress';
+    if (!force &&
+        signature == _lastBackgroundNotification &&
+        _backgroundServiceRunning) {
+      return;
+    }
+    _lastBackgroundUpdate = now;
+    _lastBackgroundNotification = signature;
+    _backgroundServiceRunning = true;
+    unawaited(
+      _invokeBackgroundMethod('start', {
+        'title': '鲸阅后台下载',
+        'message': message,
+        'progress': progress,
+      }),
+    );
+  }
+
+  Future<void> _invokeBackgroundMethod(
+    String method, [
+    Map<String, dynamic>? args,
+  ]) async {
+    try {
+      await _backgroundChannel.invokeMethod(method, args);
+    } catch (_) {
+      // 非 Android 或测试环境无原生通道时忽略
+    }
   }
 
   /// 下载线程数变化时调用：暂停所有正在下载的任务，待当前并发请求收尾后
@@ -558,6 +653,7 @@ class DownloadManager extends ChangeNotifier {
     task.updatedAt = DateTime.now();
     await _save(force: true);
     notifyListeners();
+    _syncBackgroundDownloadService(force: true);
   }
 
   Future<void> resume(String taskId) async {
@@ -576,6 +672,7 @@ class DownloadManager extends ChangeNotifier {
     await _save(force: true);
     notifyListeners();
     unawaited(_pump());
+    _syncBackgroundDownloadService(force: true);
   }
 
   /// 取消未完成任务（删除已下载的临时目录与任务）；移除已完成记录不删书架内容
@@ -1198,6 +1295,9 @@ class DownloadManager extends ChangeNotifier {
     _comicSaveTimer?.cancel();
     _comicSaveTimer = null;
     _libraryRevision = 0;
+    _backgroundServiceRunning = false;
+    _lastBackgroundNotification = null;
+    _lastBackgroundUpdate = DateTime.fromMillisecondsSinceEpoch(0);
     _tasks.clear();
     _cancelRequested.clear();
     _threadSwitchRequested.clear();

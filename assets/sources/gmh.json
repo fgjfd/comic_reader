@@ -51,9 +51,10 @@
       },
       "title": {
         "fallbacks": [
-          {"css": "img", "attr": "alt"},
+          {"css": ".cardtitle"},
+          {"css": ".slicardtitle"},
           {"css": ".font-medium"},
-          {"css": ".slicardtagp"},
+          {"css": "img[alt]", "attr": "alt", "skipRegex": "^[a-z0-9_-]+$"},
           {"attr": "title"},
           {}
         ]
@@ -82,9 +83,10 @@
       },
       "title": {
         "fallbacks": [
-          {"css": "img", "attr": "alt"},
+          {"css": ".cardtitle"},
+          {"css": ".slicardtitle"},
           {"css": ".font-medium"},
-          {"css": ".slicardtagp"},
+          {"css": "img[alt]", "attr": "alt", "skipRegex": "^[a-z0-9_-]+$"},
           {"attr": "title"},
           {}
         ]
@@ -113,9 +115,10 @@
       },
       "title": {
         "fallbacks": [
-          {"css": "img", "attr": "alt"},
+          {"css": ".cardtitle"},
+          {"css": ".slicardtitle"},
           {"css": ".font-medium"},
-          {"css": ".slicardtagp"},
+          {"css": "img[alt]", "attr": "alt", "skipRegex": "^[a-z0-9_-]+$"},
           {"attr": "title"},
           {}
         ]

@@ -1,6 +1,9 @@
 package com.example.comic
 
+import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -12,10 +15,62 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     companion object {
         private const val HAPTICS_CHANNEL = "com.example.comic/haptics"
+        private const val BACKGROUND_DOWNLOAD_CHANNEL =
+            "com.example.comic/background_download"
     }
+
+    private var notificationPermissionRequested = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            BACKGROUND_DOWNLOAD_CHANNEL,
+        ).setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "start" -> {
+                        val title = call.argument<String>("title") ?: "鲸阅后台下载"
+                        val message = call.argument<String>("message") ?: "正在下载漫画…"
+                        val progress = call.argument<Int>("progress") ?: -1
+                        val running = DownloadForegroundService.instance
+                        if (running != null) {
+                            running.updateNotification(title, message, progress)
+                        } else {
+                            requestNotificationPermissionOnce()
+                            val intent =
+                                Intent(this, DownloadForegroundService::class.java).apply {
+                                    putExtra(
+                                        DownloadForegroundService.EXTRA_TITLE,
+                                        title,
+                                    )
+                                    putExtra(
+                                        DownloadForegroundService.EXTRA_MESSAGE,
+                                        message,
+                                    )
+                                    putExtra(
+                                        DownloadForegroundService.EXTRA_PROGRESS,
+                                        progress,
+                                    )
+                                }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                startForegroundService(intent)
+                            } else {
+                                startService(intent)
+                            }
+                        }
+                        result.success(true)
+                    }
+                    "stop" -> {
+                        stopService(Intent(this, DownloadForegroundService::class.java))
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.error("BACKGROUND_DOWNLOAD_ERROR", e.message, null)
+            }
+        }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             HAPTICS_CHANNEL,
@@ -69,5 +124,17 @@ class MainActivity : FlutterActivity() {
                 result.error("VIBRATE_ERROR", e.message, null)
             }
         }
+    }
+
+    private fun requestNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (notificationPermissionRequested) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        notificationPermissionRequested = true
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4202)
     }
 }

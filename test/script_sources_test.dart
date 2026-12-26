@@ -122,6 +122,18 @@ void main() {
           final results = await source.search(entry.value);
           expect(results, isNotEmpty, reason: '${entry.key} 搜索无结果');
           final first = results.first;
+          if (entry.key == 'baozimh' || entry.key == 'gmh') {
+            expect(
+              first.title,
+              isNot(matches(RegExp(r'^[a-z0-9_-]+$'))),
+              reason: '${entry.key} 标题不应回退为拼音 slug',
+            );
+            expect(
+              RegExp(r'[\u4e00-\u9fff]').hasMatch(first.title),
+              isTrue,
+              reason: '${entry.key} 搜索标题应包含中文',
+            );
+          }
           // ignore: avoid_print
           print(
             '[${entry.key}] search: ${results.length} -> ${first.id} ${first.title}',
@@ -205,9 +217,39 @@ void main() {
           print(
             '[${source.id}] category ${cats.first.name}: ${catItems.length} -> ${catItems.first.title}',
           );
+          if (source.id == 'baozimh' || source.id == 'gmh') {
+            expect(
+              catItems.first.title,
+              isNot(matches(RegExp(r'^[a-z0-9_-]+$'))),
+              reason: '${source.id} 分类标题不应回退为拼音 slug',
+            );
+            expect(
+              RegExp(r'[\u4e00-\u9fff]').hasMatch(catItems.first.title),
+              isTrue,
+              reason: '${source.id} 分类标题应包含中文',
+            );
+          }
 
           final rec = await source.fetchRecommendations();
           expect(rec, isNotEmpty, reason: '${source.id} 首页推荐为空');
+          if (source.id == 'baozimh' || source.id == 'gmh') {
+            final relativeTime = RegExp(r'^\d+(分钟|小时|天|周|月|年)前$');
+            expect(
+              rec.first.title,
+              isNot(matches(RegExp(r'^[a-z0-9_-]+$'))),
+              reason: '${source.id} 首页推荐标题不应回退为拼音 slug',
+            );
+            expect(
+              rec.first.title,
+              isNot(matches(relativeTime)),
+              reason: '${source.id} 首页推荐标题不应取成更新时间',
+            );
+            expect(
+              RegExp(r'[\u4e00-\u9fff]').hasMatch(rec.first.title),
+              isTrue,
+              reason: '${source.id} 首页推荐标题应包含中文',
+            );
+          }
           // ignore: avoid_print
           print(
             '[${source.id}] recommend: ${rec.length} -> ${rec.first.title}',

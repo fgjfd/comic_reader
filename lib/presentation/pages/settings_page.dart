@@ -29,7 +29,7 @@ class _SettingsPageState extends State<SettingsPage> {
   String _appVersion = '';
   bool _checkingUpdate = false;
 
-  String get _displayVersion => _appVersion.isEmpty ? '1.20.0' : _appVersion;
+  String get _displayVersion => _appVersion.isEmpty ? '1.20.1' : _appVersion;
 
   @override
   void initState() {
