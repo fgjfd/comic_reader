@@ -28,8 +28,8 @@
   公开 API + AES-256-CBC 图片解密 + 分类浏览/首页推荐
 - `caigle.json`：拷贝漫画（公开 SSR HTML + 分类浏览/首页推荐）
 - `wmh.json`：漫画1234（移动公开 HTML + `location.replace` 跳转跟随 + 章节反转 + 分类/推荐）
-- `baozimh.json`：小包子（公开 SSR HTML + `v2.apikk.top` 章节/图片接口 + J7r 混淆图片列表解码 + 分类/推荐）
-- `gmh.json`：G社漫画（移动公开 HTML + `v2.apikk.top` 章节/图片接口 + J7r 混淆图片列表解码 + 分类/推荐）
+- `baozimh.json`：小包子（公开 SSR HTML + `v2.apikk.top` 章节/图片接口 + J7r 变长分段混淆图片列表解码 + 分类/推荐）
+- `gmh.json`：G社漫画（移动公开 HTML + `v2.apikk.top` 章节/图片接口 + J7r 变长分段混淆图片列表解码 + 分类/推荐）
 - `haoduoman.json`：好多漫（公开 HTML + 章节页内嵌 `params` AES-CBC 本地解密 + 分类/推荐）
 
 在线阅读器顶栏新增星标收藏并自动记录当前章节/图片位置；历史页合并本地与在线阅读记录，
@@ -69,8 +69,8 @@
   请求超时约 30s（较快超时偶发失败）。
 - **小包子 `baozimh`**：首页/搜索/分类解析 `/manga/{slug}` 卡片；详情页 `og:image` 封面与 `data-mid`，
   章节列表走 `https://v2.apikk.top/api/manga/get?mid={{mid}}&mode=all`（按 `attributes.order` 排序），
-  章节页取 `data-ms`/`data-cs` 调用 `/api/v2/chapter/getinfo` 解码 `J7r...nQ` 图片列表，
-  按 `line` 选择 `c-nd2-1.6wm.top` / `c-nd3-1.6wm.top` 域名。
+  章节页取 `data-ms`/`data-cs` 调用 `/api/v2/chapter/getinfo` 解码 `J7r...nQ` 图片列表（三段长度不等时
+  按候选分隔位置校验 Base64/JSON，兼容乱序列表），按 `line` 选择 `c-nd2-1.6wm.top` / `c-nd3-1.6wm.top` 域名。
 - **G社漫画 `gmh`**：与 `baozimh` 同接口体系，域名 `https://m.g-mh.org/`，
   章节列表走 `/api/v2/manga/get?mid={{mid}}&mode=all`，章节/图片解码流程相同。
 - **好多漫 `haoduoman`**：首页/搜索/分类解析 `/manhua/{id}` 卡片；详情页 `h1.metas-title` /
@@ -81,6 +81,8 @@
   「我的 → 我的收藏」点击可回到上次阅读位置。
 - **后台下载到书架**：按本地漫画目录结构保存到 `comics/<书名>/`，生成 `Comic/Chapter/ComicImage`
   并交给 `ComicManager.addComic` 入库；未完成任务持久化在 `download_tasks.json`，重启后自动继续并跳过已有图片。
+  多个下载任务按加入顺序排队，最多同时下载 3 个任务；新任务不会暂停进行中的任务，各任务写入独立目录。
+  单章/部分图片失败（如源站缺图返回空图片）时保留成功章节并记录异常，不整本失败。
 
 ## 扩展新站点（脚本方式）
 

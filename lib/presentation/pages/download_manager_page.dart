@@ -64,9 +64,9 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
     }
     if (!mounted) return;
     if (comic == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('未在书架中找到该漫画，可能已被移出书架')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('未在书架中找到该漫画，可能已被移出书架')));
       return;
     }
     Navigator.push(
@@ -103,7 +103,10 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
                   const SnackBar(content: Text('已清除完成记录（不删除书架内容）')),
                 );
               },
-              icon: Icon(Icons.cleaning_services_outlined, color: c.appBarForeground),
+              icon: Icon(
+                Icons.cleaning_services_outlined,
+                color: c.appBarForeground,
+              ),
             ),
         ],
       ),
@@ -149,7 +152,11 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
                   color: c.accent.withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(11),
                 ),
-                child: Icon(Icons.call_split_rounded, size: 19, color: c.accent),
+                child: Icon(
+                  Icons.call_split_rounded,
+                  size: 19,
+                  color: c.accent,
+                ),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -166,7 +173,7 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
                     ),
                     const SizedBox(height: 1),
                     Text(
-                      '当前 $threads 线程${threads == 2 ? '（默认双线程）' : ''} · 点击调整',
+                      '当前 $threads 线程${threads == 2 ? '（默认）' : ''} · 可同时下载 ${DownloadManager.maxConcurrentTasks} 个任务',
                       style: TextStyle(fontSize: 12, color: c.secondaryText),
                     ),
                   ],
@@ -194,7 +201,11 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
                 color: c.iconBackground,
                 borderRadius: BorderRadius.circular(24),
               ),
-              child: Icon(Icons.download_done_rounded, size: 36, color: c.accent),
+              child: Icon(
+                Icons.download_done_rounded,
+                size: 36,
+                color: c.accent,
+              ),
             ),
             const SizedBox(height: 16),
             Text(
@@ -207,9 +218,13 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
             ),
             const SizedBox(height: 8),
             Text(
-              '在漫画详情页下载公开章节后，任务会在后台继续运行。\n默认双线程下载，可在上方「下载线程」调整；\n退出应用后自动暂停，下次进入可继续下载。',
+              '在漫画详情页下载公开章节后，任务会在后台继续运行。\n默认双线程下载，可同时下载 ${DownloadManager.maxConcurrentTasks} 个任务；\n退出应用后自动暂停，下次进入可继续下载。',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13, height: 1.5, color: c.secondaryText),
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.5,
+                color: c.secondaryText,
+              ),
             ),
           ],
         ),
@@ -226,14 +241,15 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
       DownloadTaskStatus.paused => const Color(0xFFD98A1F),
       DownloadTaskStatus.queued => c.secondaryText,
     };
-    final completedHasWarning = task.status == DownloadTaskStatus.completed &&
+    final completedHasWarning =
+        task.status == DownloadTaskStatus.completed &&
         (task.error?.isNotEmpty ?? false);
     final statusText = switch (task.status) {
       DownloadTaskStatus.downloading => task.statusMessage,
-      DownloadTaskStatus.paused => '已暂停',
-      DownloadTaskStatus.completed => completedHasWarning
-          ? '已完成（部分章节异常）· 已加入书架'
-          : '已完成 · 已加入书架',
+      DownloadTaskStatus.paused =>
+        task.statusMessage == '正在取消…' ? '正在取消…' : '已暂停',
+      DownloadTaskStatus.completed =>
+        completedHasWarning ? '已完成（部分章节异常）· 已加入书架' : '已完成 · 已加入书架',
       DownloadTaskStatus.failed => task.error ?? '下载失败',
       DownloadTaskStatus.queued => '排队中',
     };
@@ -322,10 +338,16 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
                       value: 'retry',
                       child: Row(
                         children: [
-                          Icon(Icons.refresh_rounded, size: 18, color: c.iconColor),
+                          Icon(
+                            Icons.refresh_rounded,
+                            size: 18,
+                            color: c.iconColor,
+                          ),
                           const SizedBox(width: 10),
                           Text(
-                            task.status == DownloadTaskStatus.failed ? '重试/继续' : '继续下载',
+                            task.status == DownloadTaskStatus.failed
+                                ? '重试/继续'
+                                : '继续下载',
                             style: TextStyle(color: c.primaryText),
                           ),
                         ],
@@ -335,7 +357,11 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
                     value: 'clear',
                     child: Row(
                       children: [
-                        Icon(Icons.delete_outline_rounded, size: 18, color: statusColor),
+                        Icon(
+                          Icons.delete_outline_rounded,
+                          size: 18,
+                          color: statusColor,
+                        ),
                         const SizedBox(width: 10),
                         Text(
                           task.isCompleted ? '移除记录' : '取消并删除任务',
@@ -389,7 +415,7 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
             const SizedBox(height: 6),
             Text(
               task.status == DownloadTaskStatus.queued
-                  ? '等待当前任务完成后自动开始'
+                  ? '排队中，等待空闲下载位后自动开始'
                   : '${DownloadFormat.speed(task.speedBytesPerSec)} · 剩余 ${DownloadFormat.eta(task.etaSeconds)}',
               style: TextStyle(fontSize: 12, color: c.secondaryText),
             ),

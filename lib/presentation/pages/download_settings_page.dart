@@ -52,7 +52,7 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
           duration: const Duration(seconds: 2),
           content: Text(
             switching
-                ? '已切换为 ${_label(value)}，当前下载立即暂停并切换线程继续'
+                ? '已切换为 ${_label(value)}，正在下载的任务暂停后按新线程数继续'
                 : '已切换为 ${_label(value)}',
           ),
         ),
@@ -118,7 +118,11 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
                     color: c.accent.withValues(alpha: 0.14),
                     borderRadius: BorderRadius.circular(13),
                   ),
-                  child: Icon(Icons.downloading_rounded, color: c.accent, size: 23),
+                  child: Icon(
+                    Icons.downloading_rounded,
+                    color: c.accent,
+                    size: 23,
+                  ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -159,7 +163,7 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
           ),
           const SizedBox(height: 3),
           Text(
-            '切换后当前下载任务会立即暂停，并按新线程数立即继续下载（已下载图片自动跳过）',
+            '切换后正在下载的任务会先暂停，随后按新线程数立即继续（已下载图片自动跳过）',
             style: TextStyle(fontSize: 12, color: c.secondaryText),
           ),
           const SizedBox(height: 10),
@@ -185,7 +189,7 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
           ),
           const SizedBox(height: 14),
           Text(
-            '说明：多线程只并行下载图片，不会绕过站点限流或付费章节；当前任务进行中切换线程会自动暂停并及时按新线程数续传，若频繁超时可切回双线程或单线程。',
+            '说明：多线程只并行下载图片，不会绕过站点限流或付费章节；下载中切换线程会暂停进行中的任务并按新线程数续传，若频繁超时可切回双线程或单线程。',
             style: TextStyle(fontSize: 12, height: 1.5, color: c.secondaryText),
           ),
         ],

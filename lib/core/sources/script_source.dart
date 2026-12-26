@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:html/dom.dart';
 import 'package:http/http.dart' as http;
 
@@ -380,73 +381,134 @@ class ScriptComicSource implements ComicSource {
   }
 
   /// 解码 v2.apikk.top 章节接口返回的 J7r...nQ 混淆图片列表。
+  ///
+  /// 三段数据的长度不总是完全相等（例如总字符数除以 3 余 1 时分别是
+  /// floor/ceil/floor），且数据区本身可能恰好出现 `kD` / `W4s`。
+  /// 这里枚举附近的三等分候选分隔位置，并用 Base64 + JSON 解析校验结果。
   List<String> _decodeApikkImagePayload(String encoded) {
     if (!encoded.startsWith('J7r') || !encoded.endsWith('nQ')) {
       throw const SourceException('章节图片数据格式无效');
     }
     final middle = encoded.substring(3, encoded.length - 2);
-    final diff = middle.length - 5;
-    if (diff <= 0) throw const SourceException('章节图片数据长度不足');
-    final size = (diff + 2) ~/ 3;
-    if (size <= 0 || size * 2 + 5 > middle.length) {
-      throw const SourceException('章节图片数据分段无效');
-    }
-    final segA = middle.substring(0, size);
-    final delimA = middle.substring(size, size + 2);
-    final segB = middle.substring(size + 2, size + 2 + size);
-    final delimB = middle.substring(size + 2 + size, size + 2 + size + 3);
-    final segC = middle.substring(size + 2 + size + 3);
-    if (delimA != 'kD' || delimB != 'W4s' || segC.length != diff - size * 2) {
+    final dataLength = middle.length - 5;
+    if (dataLength <= 0) throw const SourceException('章节图片数据长度不足');
+    final aPositions = _findAllOccurrences(middle, 'kD');
+    final bPositions = _findAllOccurrences(middle, 'W4s');
+    if (aPositions.isEmpty || bPositions.isEmpty) {
       throw const SourceException('章节图片数据分隔标记无效');
     }
-    final combined = segC + segA + segB;
-    final chunks = <String>[];
-    for (var start = 0; start < combined.length; start += 7) {
-      var chunk = combined.substring(
-        start,
-        start + 7 > combined.length ? combined.length : start + 7,
-      );
-      if ((start ~/ 7) % 2 == 1) {
-        chunk = chunk.split('').reversed.join();
+    final average = dataLength / 3.0;
+    final candidates = <({int a, int b, double score})>[];
+    for (final a in aPositions) {
+      for (final b in bPositions) {
+        if (b <= a + 2) continue;
+        final lenA = a;
+        final lenB = b - (a + 2);
+        final lenC = middle.length - (b + 3);
+        if (lenA <= 0 || lenB <= 0 || lenC <= 0) continue;
+        var minLen = lenA;
+        if (lenB < minLen) minLen = lenB;
+        if (lenC < minLen) minLen = lenC;
+        var maxLen = lenA;
+        if (lenB > maxLen) maxLen = lenB;
+        if (lenC > maxLen) maxLen = lenC;
+        // 正常数据三段长度只会相差 1 左右；放宽到 4 兼容其它分段版本。
+        if (maxLen - minLen > 4) continue;
+        final score =
+            (lenA - average).abs() +
+            (lenB - average).abs() +
+            (lenC - average).abs();
+        candidates.add((a: a, b: b, score: score));
       }
-      chunks.add(chunk);
     }
-    const altAlphabet =
-        '_-9876543210abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
-    const stdAlphabet =
-        'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-    final mapped = StringBuffer();
-    for (final ch in chunks.join().split('')) {
-      final idx = altAlphabet.indexOf(ch);
-      if (idx < 0) throw const SourceException('章节图片数据字符无效');
-      mapped.write(stdAlphabet[idx]);
+    if (candidates.isEmpty) {
+      throw const SourceException('章节图片数据分隔标记无效');
     }
-    final raw = SourceUtils.decodeBase64Loose(mapped.toString(), urlsafe: true);
-    final dynamic payload = jsonDecode(utf8.decode(raw));
-    final List<dynamic> rows;
-    if (payload is List) {
-      rows = payload;
-    } else if (payload is Map && payload['images'] is List) {
-      rows = payload['images'] as List;
-    } else {
-      rows = const [];
+    candidates.sort((x, y) => x.score.compareTo(y.score));
+    for (final candidate in candidates) {
+      final urls = _decodeApikkCandidate(middle, candidate.a, candidate.b);
+      if (urls.isNotEmpty) return urls;
     }
-    final parsed = <({int order, String url})>[];
-    for (var i = 0; i < rows.length; i++) {
-      final item = rows[i];
-      String url = '';
-      var order = i + 1;
-      if (item is String) {
-        url = item.trim();
-      } else if (item is Map) {
-        url = _stringValue(item['url'] ?? item['src']).trim();
-        order = int.tryParse(_stringValue(item['order'])) ?? (i + 1);
-      }
-      if (url.isNotEmpty) parsed.add((order: order, url: url));
-    }
-    parsed.sort((a, b) => a.order.compareTo(b.order));
-    return parsed.map((e) => e.url).toList();
+    throw const SourceException('章节图片数据分隔标记无效');
   }
+
+  List<int> _findAllOccurrences(String text, String pattern) {
+    final out = <int>[];
+    if (pattern.isEmpty) return out;
+    var start = 0;
+    while (start <= text.length - pattern.length) {
+      final index = text.indexOf(pattern, start);
+      if (index < 0) break;
+      out.add(index);
+      start = index + 1;
+    }
+    return out;
+  }
+
+  List<String> _decodeApikkCandidate(String middle, int a, int b) {
+    try {
+      final segA = middle.substring(0, a);
+      final segB = middle.substring(a + 2, b);
+      final segC = middle.substring(b + 3);
+      final combined = segC + segA + segB;
+      final chunks = <String>[];
+      for (var start = 0; start < combined.length; start += 7) {
+        var chunk = combined.substring(
+          start,
+          start + 7 > combined.length ? combined.length : start + 7,
+        );
+        if ((start ~/ 7) % 2 == 1) {
+          chunk = chunk.split('').reversed.join();
+        }
+        chunks.add(chunk);
+      }
+      const altAlphabet =
+          '_-9876543210abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+      const stdAlphabet =
+          'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+      final mapped = StringBuffer();
+      for (final ch in chunks.join().split('')) {
+        final idx = altAlphabet.indexOf(ch);
+        if (idx < 0) return const [];
+        mapped.write(stdAlphabet[idx]);
+      }
+      final raw = SourceUtils.decodeBase64Loose(
+        mapped.toString(),
+        urlsafe: true,
+      );
+      final dynamic payload = jsonDecode(utf8.decode(raw));
+      final List<dynamic> rows;
+      if (payload is List) {
+        rows = payload;
+      } else if (payload is Map && payload['images'] is List) {
+        rows = payload['images'] as List;
+      } else {
+        return const [];
+      }
+      final parsed = <({int order, String url})>[];
+      for (var i = 0; i < rows.length; i++) {
+        final item = rows[i];
+        String url = '';
+        var order = i + 1;
+        if (item is String) {
+          url = item.trim();
+        } else if (item is Map) {
+          url = _stringValue(item['url'] ?? item['src']).trim();
+          order = int.tryParse(_stringValue(item['order'])) ?? (i + 1);
+        }
+        if (url.isNotEmpty) parsed.add((order: order, url: url));
+      }
+      parsed.sort((x, y) => x.order.compareTo(y.order));
+      return parsed.map((e) => e.url).toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 仅供单元测试验证 J7r 混淆分段解码。
+  @visibleForTesting
+  List<String> debugDecodeApikkImagePayload(String encoded) =>
+      _decodeApikkImagePayload(encoded);
 
   List<String> _decodeApikkImages(Map<String, dynamic> spec, _FetchedDoc doc) {
     dynamic encoded = _jsonPath(doc.data, spec['path'] as String? ?? '');

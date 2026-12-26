@@ -154,7 +154,8 @@ HTML 时 `items` / `fields` 使用元素选择器（见下）。
   ```
 - `decode`（`type: "apikk-image-payload"`）：解码 `J7r...nQ` 混淆图片列表并补全 CDN 域名：
   `path` 为混淆字符串 JSON 路径，`linePath` 为线路号路径，`hosts` 为线路号到域名的映射、`default` 兜底
-  （小包子/G社漫画使用）。
+  （小包子/G社漫画使用）。该载荷三段数据长度不一定完全相等，数据区也可能碰巧出现 `kD` / `W4s`；
+  引擎会枚举附近的三等分候选分隔位置并用 Base64/JSON 解析校验，兼容各种段长分布（含除 3 余 1/2）。
 - `embedded`（`type: "aes-params-json"`）：从章节 HTML 匹配内嵌 `params` 字符串，经 JS 转义还原、Base64、
   AES-CBC（`keyHex`，数据前 16 字节为 IV、PKCS7）解密为 JSON，再根据 `imagesPath`/`hostsPath`/`domainPath`/`base64Path`
   拼接图片地址（好多漫使用）。

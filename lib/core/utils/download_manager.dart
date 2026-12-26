@@ -209,23 +209,32 @@ class DownloadManager extends ChangeNotifier {
   DownloadManager._();
   static final DownloadManager instance = DownloadManager._();
 
+  /// 同时下载的任务数上限；超出的任务按加入顺序排队。
+  static const int maxConcurrentTasks = 3;
+
   final List<DownloadTask> _tasks = [];
   final Set<String> _cancelRequested = {};
   final Set<String> _threadSwitchRequested = {};
-  final Map<String, List<({DateTime t, int bytes})>> _speedSamples = {};
+  final Set<String> _activeTaskIds = {};
   final Set<String> _persistedDone = {};
+  final Map<String, List<({DateTime t, int bytes})>> _speedSamples = {};
+  final Map<String, ComicSource> _testSources = {};
+  Future<void> _saveChain = Future<void>.value();
+  Future<void> _libraryChain = Future<void>.value();
 
   bool _initialized = false;
-  bool _processing = false;
-  String? _activeTaskId;
+  bool _pumping = false;
   Timer? _ticker;
   File? _taskFile;
   Directory? _comicsDir;
 
   List<DownloadTask> get tasks => List<DownloadTask>.unmodifiable(_tasks);
 
-  bool get hasActiveTasks =>
-      _tasks.any((t) => t.status == DownloadTaskStatus.downloading || t.status == DownloadTaskStatus.queued);
+  bool get hasActiveTasks => _tasks.any(
+    (t) =>
+        t.status == DownloadTaskStatus.downloading ||
+        t.status == DownloadTaskStatus.queued,
+  );
 
   DownloadTask? get activeOrLatest {
     for (final t in _tasks) {
@@ -308,17 +317,20 @@ class DownloadManager extends ChangeNotifier {
       });
       return;
     }
-    try {
-      await file.writeAsString(
-        jsonEncode(_tasks.map((t) => t.toJson()).toList()),
-        flush: true,
-      );
-    } catch (e) {
-      debugPrint('保存下载任务失败: $e');
-    }
+    final snapshot = jsonEncode(_tasks.map((t) => t.toJson()).toList());
+    final next = _saveChain.then((_) async {
+      try {
+        await file.writeAsString(snapshot, flush: true);
+      } catch (e) {
+        debugPrint('保存下载任务失败: $e');
+      }
+    });
+    _saveChain = next;
+    await next;
   }
 
-  /// 新建并加入后台下载队列（只包含传入的公开章节）
+  /// 添加任务到下载队列末尾；已在进行中的任务不会被暂停。
+  /// 同时最多运行 [maxConcurrentTasks] 个任务，其余按顺序排队。
   Future<DownloadTask> enqueue({
     required ComicSource source,
     required SourceComicDetail detail,
@@ -336,9 +348,17 @@ class DownloadManager extends ChangeNotifier {
     );
     if (!await comicsDir.exists()) await comicsDir.create(recursive: true);
 
-    final existingNames = manager.comics.map((c) => c.name).toSet();
+    final existingNames = <String>{
+      ...manager.comics.map((c) => c.name),
+      ..._tasks.map((t) => t.comicDirName),
+    };
     final baseName = _sanitizeComicName(detail.title);
-    final comicName = _chooseUniqueName(baseName, existingNames, comicsDir, source.name);
+    final comicName = _chooseUniqueName(
+      baseName,
+      existingNames,
+      comicsDir,
+      source.name,
+    );
     final unlocked = chapters.where((c) => !c.locked).toList();
     final planned = unlocked.fold<int>(
       0,
@@ -371,29 +391,33 @@ class DownloadManager extends ChangeNotifier {
       plannedImages: planned,
       statusMessage: '等待下载',
     );
-    _tasks.insert(0, task);
+    _tasks.add(task);
     await _save(force: true);
     notifyListeners();
     unawaited(_pump());
     return task;
   }
 
-  /// 下载线程数变化时调用：立即暂停当前任务，待当前并发请求收尾后
-  /// 自动按新线程数恢复下载（已下载图片会跳过）。
-  /// 返回是否正在切换一个进行中的任务。
+  /// 下载线程数变化时调用：暂停所有正在下载的任务，待当前并发请求收尾后
+  /// 自动按新线程数恢复下载（已下载图片会跳过，任务保持原队列顺序）。
+  /// 返回是否有正在下载的任务被切换。
   bool applyThreadChange() {
-    final activeId = _activeTaskId;
-    if (activeId == null) return false;
-    final task = taskById(activeId);
-    if (task == null || task.status != DownloadTaskStatus.downloading) {
-      return false;
+    final active = _tasks
+        .where(
+          (task) =>
+              _activeTaskIds.contains(task.id) &&
+              task.status == DownloadTaskStatus.downloading,
+        )
+        .toList();
+    if (active.isEmpty) return false;
+    for (final task in active) {
+      _threadSwitchRequested.add(task.id);
+      task.status = DownloadTaskStatus.paused;
+      task.statusMessage = '切换线程中，暂停下载…';
+      task.speedBytesPerSec = 0;
+      task.etaSeconds = null;
+      task.updatedAt = DateTime.now();
     }
-    _threadSwitchRequested.add(task.id);
-    task.status = DownloadTaskStatus.paused;
-    task.statusMessage = '切换线程中，暂停下载…';
-    task.speedBytesPerSec = 0;
-    task.etaSeconds = null;
-    task.updatedAt = DateTime.now();
     notifyListeners();
     return true;
   }
@@ -401,16 +425,10 @@ class DownloadManager extends ChangeNotifier {
   Future<void> _requeueForThreadSwitch(DownloadTask task) async {
     if (!_threadSwitchRequested.remove(task.id)) return;
     task.status = DownloadTaskStatus.queued;
-    task.statusMessage =
-        '已切换为 ${AppConfig().downloadThreads} 线程，正在继续…';
+    task.statusMessage = '已切换为 ${AppConfig().downloadThreads} 线程，正在继续…';
     task.currentChapterTotal = 0;
     task.currentChapterDone = 0;
     task.updatedAt = DateTime.now();
-    final index = _tasks.indexOf(task);
-    if (index > 0) {
-      _tasks.removeAt(index);
-      _tasks.insert(0, task);
-    }
     await _save(force: true);
     notifyListeners();
   }
@@ -453,7 +471,7 @@ class DownloadManager extends ChangeNotifier {
   Future<void> removeTask(String taskId) async {
     final task = taskById(taskId);
     if (task == null) return;
-    if (task.id == _activeTaskId ||
+    if (_activeTaskIds.contains(taskId) ||
         task.status == DownloadTaskStatus.downloading) {
       _cancelRequested.add(taskId);
       task.status = DownloadTaskStatus.paused;
@@ -487,34 +505,58 @@ class DownloadManager extends ChangeNotifier {
   }
 
   Future<void> _pump() async {
-    if (_processing) return;
-    _processing = true;
+    if (_pumping) return;
+    _pumping = true;
     try {
-      while (true) {
+      while (_activeTaskIds.length < maxConcurrentTasks) {
         DownloadTask? next;
         for (final task in _tasks) {
-          if (task.status == DownloadTaskStatus.queued) {
+          if (task.status == DownloadTaskStatus.queued &&
+              !_activeTaskIds.contains(task.id)) {
             next = task;
             break;
           }
         }
         if (next == null) break;
-        _activeTaskId = next.id;
-        try {
-          await _processTask(next);
-        } finally {
-          _activeTaskId = null;
-        }
-        if (_cancelRequested.remove(next.id)) {
-          _tasks.remove(next);
-          await _deleteTaskDir(next);
-          await _save(force: true);
-          notifyListeners();
-        }
+        _activeTaskIds.add(next.id);
+        unawaited(_runTask(next));
       }
     } finally {
-      _processing = false;
+      _pumping = false;
     }
+  }
+
+  Future<void> _runTask(DownloadTask task) async {
+    try {
+      await _processTask(task);
+    } catch (e) {
+      if (!task.isCompleted && !task.isFailed) {
+        _fail(task, _errorMessage(e));
+      }
+    } finally {
+      _activeTaskIds.remove(task.id);
+      _threadSwitchRequested.remove(task.id);
+      if (_cancelRequested.remove(task.id)) {
+        _tasks.remove(task);
+        await _deleteTaskDir(task);
+        await _save(force: true);
+      }
+      notifyListeners();
+      unawaited(_pump());
+    }
+  }
+
+  /// 串行写入书架，避免多个任务同时完成时并发写 comics.json 互相覆盖。
+  Future<void> _addComicToLibrary(Comic comic) {
+    final next = _libraryChain.then((_) async {
+      final manager = ComicManager();
+      try {
+        await manager.loadComics();
+      } catch (_) {}
+      await manager.addComic(comic);
+    });
+    _libraryChain = next.catchError((Object _) {});
+    return next;
   }
 
   Future<void> _processTask(DownloadTask task) async {
@@ -531,8 +573,11 @@ class DownloadManager extends ChangeNotifier {
       _fail(task, '站点脚本不存在或已删除：${task.sourceName}');
       return;
     }
-    final comicsDir = _comicsDir ??
-        Directory(p.join((await getApplicationDocumentsDirectory()).path, 'comics'));
+    final comicsDir =
+        _comicsDir ??
+        Directory(
+          p.join((await getApplicationDocumentsDirectory()).path, 'comics'),
+        );
     _comicsDir = comicsDir;
     final comicDir = Directory(p.join(comicsDir.path, task.comicDirName));
     if (!await comicDir.exists()) await comicDir.create(recursive: true);
@@ -550,8 +595,9 @@ class DownloadManager extends ChangeNotifier {
           notifyListeners();
           final bytes = await source.fetchImageBytes(task.coverUrl);
           final ext = _extensionForBytes(bytes);
-          await File(p.join(comicDir.path, 'cover.$ext'))
-              .writeAsBytes(bytes, flush: true);
+          await File(
+            p.join(comicDir.path, 'cover.$ext'),
+          ).writeAsBytes(bytes, flush: true);
         }
       }
     } catch (e) {
@@ -600,7 +646,8 @@ class DownloadManager extends ChangeNotifier {
       }
       task.currentChapterTotal = images.length;
       task.currentChapterDone = matched;
-      if (task.plannedImages < task.downloadedImages + (images.length - matched)) {
+      if (task.plannedImages <
+          task.downloadedImages + (images.length - matched)) {
         task.plannedImages = task.downloadedImages + (images.length - matched);
       }
       task.statusMessage = '正在下载：${chapter.title}';
@@ -658,11 +705,7 @@ class DownloadManager extends ChangeNotifier {
         _fail(task, '下载目录中没有可用图片');
         return;
       }
-      final manager = ComicManager();
-      try {
-        await manager.loadComics();
-      } catch (_) {}
-      await manager.addComic(comic);
+      await _addComicToLibrary(comic);
       task.status = DownloadTaskStatus.completed;
       task.statusMessage = errors.isEmpty
           ? '已完成，已加入书架'
@@ -696,10 +739,36 @@ class DownloadManager extends ChangeNotifier {
   }
 
   ComicSource? _sourceById(String id) {
+    final testSource = _testSources[id];
+    if (testSource != null) return testSource;
     for (final source in SourceRegistry.all) {
       if (source.id == id) return source;
     }
     return null;
+  }
+
+  @visibleForTesting
+  void registerTestSource(ComicSource source) {
+    _testSources[source.id] = source;
+  }
+
+  @visibleForTesting
+  void resetForTest() {
+    _ticker?.cancel();
+    _ticker = null;
+    _tasks.clear();
+    _cancelRequested.clear();
+    _threadSwitchRequested.clear();
+    _activeTaskIds.clear();
+    _speedSamples.clear();
+    _persistedDone.clear();
+    _testSources.clear();
+    _initialized = false;
+    _pumping = false;
+    _taskFile = null;
+    _comicsDir = null;
+    _saveChain = Future<void>.value();
+    _libraryChain = Future<void>.value();
   }
 
   Future<List<File?>> _downloadChapterImages({
@@ -771,7 +840,10 @@ class DownloadManager extends ChangeNotifier {
   Map<int, File> _scanChapterDir(Directory dir) {
     final result = <int, File>{};
     if (!dir.existsSync()) return result;
-    final reg = RegExp(r'^(\d+)\.(jpg|jpeg|png|webp|gif)$', caseSensitive: false);
+    final reg = RegExp(
+      r'^(\d+)\.(jpg|jpeg|png|webp|gif)$',
+      caseSensitive: false,
+    );
     for (final entity in dir.listSync()) {
       if (entity is! File) continue;
       final name = p.basename(entity.path);
@@ -845,7 +917,10 @@ class DownloadManager extends ChangeNotifier {
 
   Future<File?> _findCover(Directory comicDir) async {
     if (!await comicDir.exists()) return null;
-    final reg = RegExp(r'^cover\.(jpg|jpeg|png|webp|gif)$', caseSensitive: false);
+    final reg = RegExp(
+      r'^cover\.(jpg|jpeg|png|webp|gif)$',
+      caseSensitive: false,
+    );
     await for (final entity in comicDir.list()) {
       if (entity is File && reg.hasMatch(p.basename(entity.path))) {
         return entity;
@@ -885,7 +960,10 @@ class DownloadManager extends ChangeNotifier {
     }
     task.speedBytesPerSec = speed;
     if (speed > 0) {
-      final remainingImages = math.max(0, task.plannedImages - task.downloadedImages);
+      final remainingImages = math.max(
+        0,
+        task.plannedImages - task.downloadedImages,
+      );
       final avgBytes = task.downloadedImages > 0
           ? task.downloadedBytes / task.downloadedImages
           : 0.0;

@@ -159,6 +159,32 @@ void main() {
         }, timeout: const Timeout(Duration(minutes: 3)));
       }
 
+      test(
+        'baozimh 非等长分段图片解码（我！天命大反派 第2话）',
+        () async {
+          await SourceRegistry.ensureLoaded(force: true);
+          final source = SourceRegistry.all.firstWhere(
+            (s) => s.id == 'baozimh',
+          );
+          final detail = await source.getDetail(
+            'wotianmingdafanpai-tianmingfanpaiyuanzhuhuizhudongman',
+          );
+          final chapter = detail.chapters.firstWhere(
+            (c) => c.title.contains('天命值'),
+            orElse: () => detail.chapters[1],
+          );
+          final images = await source.getChapterImages(chapter.id);
+          expect(images.length, greaterThan(100), reason: '第2话应有完整图片列表');
+          final bytes = await source.fetchImageBytes(images.first.url);
+          expect(bytes.length, greaterThan(100));
+          // ignore: avoid_print
+          print(
+            '[baozimh-fix] chapter=${chapter.title} images=${images.length} bytes=${bytes.length}',
+          );
+        },
+        timeout: const Timeout(Duration(minutes: 2)),
+      );
+
       test('分类/首页推荐/测速均可用', () async {
         await SourceRegistry.ensureLoaded(force: true);
         for (final source in SourceRegistry.all) {
