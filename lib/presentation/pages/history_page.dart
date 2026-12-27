@@ -407,6 +407,42 @@ class _HistoryPageState extends State<HistoryPage> {
 
   // ---------------- 构建 ----------------
 
+  Future<void> _confirmClearHistory() async {
+    final c = _themeController.colors;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          backgroundColor: c.cardBackground,
+          title: const Text('清空历史记录'),
+          content: Text(
+            '确定清空全部历史记录吗？\n\n只清除本地/在线阅读记录和最近阅读进度，不会删除书架中的漫画、手动书签和我的收藏。',
+            style: TextStyle(fontSize: 13.5, height: 1.5, color: c.primaryText),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('清空'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
+    await _comicManager.clearHistory();
+    await _onlineManager.clearHistory();
+    if (!mounted) return;
+    await _load();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('历史记录已清空'), duration: Duration(seconds: 2)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = _themeController.colors;
@@ -437,6 +473,19 @@ class _HistoryPageState extends State<HistoryPage> {
           elevation: 0,
           backgroundColor: c.appBarBackground,
           foregroundColor: c.appBarForeground,
+          actions: [
+            TextButton.icon(
+              onPressed: rows.isEmpty || _loading ? null : _confirmClearHistory,
+              icon: const Icon(Icons.delete_sweep_outlined, size: 20),
+              label: const Text('清空'),
+              style: TextButton.styleFrom(
+                foregroundColor: c.appBarForeground,
+                disabledForegroundColor: c.secondaryText.withValues(
+                  alpha: 0.45,
+                ),
+              ),
+            ),
+          ],
         ),
         body: Container(
           color: c.scaffoldBackground,

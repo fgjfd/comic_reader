@@ -230,6 +230,36 @@ class BookmarkManager {
     }
   }
 
+  /// 清除所有自动书签（保留手动书签）
+  Future<void> clearAutoBookmarks() async {
+    try {
+      final appDir = await getApplicationDocumentsDirectory();
+      final bookmarksDir = Directory(
+        '${appDir.path}${Platform.pathSeparator}bookmarks',
+      );
+      if (!bookmarksDir.existsSync()) return;
+      for (final entity in bookmarksDir.listSync()) {
+        if (entity is! File || !entity.path.toLowerCase().endsWith('.json')) {
+          continue;
+        }
+        try {
+          final raw = json.decode(entity.readAsStringSync());
+          if (raw is! List) continue;
+          final kept = raw
+              .where((item) => item is Map && item['isAuto'] != true)
+              .toList();
+          if (kept.isEmpty) {
+            entity.deleteSync();
+          } else {
+            entity.writeAsStringSync(json.encode(kept));
+          }
+        } catch (_) {}
+      }
+    } catch (e) {
+      debugPrint('清除自动书签失败: $e');
+    }
+  }
+
   /// 清除所有书签
   Future<void> clearAllBookmarks() async {
     try {

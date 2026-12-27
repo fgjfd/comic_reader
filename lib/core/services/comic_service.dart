@@ -331,6 +331,16 @@ class ComicService {
     }
   }
 
+  /// 清空所有本地阅读历史/进度（保留书架漫画和其他数据）
+  static Future<void> clearAllReadingProgress() async {
+    try {
+      Directory appDocDir = await getApplicationDocumentsDirectory();
+      String progressPath = '${appDocDir.path}/reading_progress.json';
+      File progressFile = File(progressPath);
+      await _atomicWrite(progressFile, '{}');
+    } catch (e) {}
+  }
+
   /// 漫画改名时迁移阅读进度 key（旧名 -> 新名）
   static Future<void> renameProgressKey(String oldName, String newName) async {
     try {

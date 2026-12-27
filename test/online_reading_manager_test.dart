@@ -214,6 +214,61 @@ void main() {
     expect(manager.favoriteEntries.first.comicId, detail2.id);
   });
 
+  test('清空历史记录：删除未收藏项，收藏保留并隐藏，重新阅读后恢复历史', () async {
+    const detail2 = SourceComicDetail(
+      id: 'comic-2',
+      title: '另一部漫画',
+      chapters: [_ch1],
+    );
+    await manager.recordReading(
+      source: source,
+      detail: _detail,
+      chapter: _ch1,
+      chapterIndex: 0,
+      imageIndex: 1,
+      scrollProgress: 0.2,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    await manager.recordReading(
+      source: source,
+      detail: detail2,
+      chapter: _ch1,
+      chapterIndex: 0,
+      imageIndex: 2,
+      scrollProgress: 0.3,
+    );
+    await manager.toggleFavorite(
+      source: source,
+      detail: _detail,
+      chapter: _ch1,
+      chapterIndex: 0,
+      imageIndex: 1,
+      scrollProgress: 0.2,
+    );
+    expect(manager.historyEntries, hasLength(2));
+    expect(manager.favoriteEntries, hasLength(1));
+
+    await manager.clearHistory();
+
+    expect(manager.historyEntries, isEmpty);
+    expect(manager.favoriteEntries, hasLength(1));
+    expect(manager.favoriteEntries.single.comicId, _detail.id);
+    expect(manager.entryFor(source.id, _detail.id)?.inHistory, isFalse);
+    expect(manager.entryFor(source.id, detail2.id), isNull);
+
+    await manager.recordReading(
+      source: source,
+      detail: _detail,
+      chapter: _ch2,
+      chapterIndex: 1,
+      imageIndex: 3,
+      scrollProgress: 0.4,
+    );
+    expect(manager.historyEntries, hasLength(1));
+    expect(manager.historyEntries.single.comicId, _detail.id);
+    expect(manager.favoriteEntries, hasLength(1));
+  });
+
   test('删除书架漫画时同步清理对应在线阅读历史和收藏', () async {
     await manager.recordReading(
       source: source,

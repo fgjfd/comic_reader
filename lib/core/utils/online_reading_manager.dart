@@ -25,6 +25,9 @@ class OnlineReadingEntry {
   final bool favorite;
   final DateTime? favoritedAt;
 
+  /// 是否显示在历史记录中（清空历史时收藏项保留但隐藏历史显示）。
+  final bool inHistory;
+
   const OnlineReadingEntry({
     required this.sourceId,
     required this.sourceName,
@@ -40,6 +43,7 @@ class OnlineReadingEntry {
     required this.lastReadAt,
     this.favorite = false,
     this.favoritedAt,
+    this.inHistory = true,
   });
 
   String get key => '$sourceId|$comicId';
@@ -58,6 +62,7 @@ class OnlineReadingEntry {
     bool? favorite,
     DateTime? favoritedAt,
     bool clearFavoritedAt = false,
+    bool? inHistory,
   }) {
     return OnlineReadingEntry(
       sourceId: sourceId,
@@ -74,6 +79,7 @@ class OnlineReadingEntry {
       lastReadAt: lastReadAt ?? this.lastReadAt,
       favorite: favorite ?? this.favorite,
       favoritedAt: clearFavoritedAt ? null : (favoritedAt ?? this.favoritedAt),
+      inHistory: inHistory ?? this.inHistory,
     );
   }
 
@@ -91,6 +97,7 @@ class OnlineReadingEntry {
     'scrollProgress': scrollProgress,
     'lastReadAt': lastReadAt.toIso8601String(),
     'favorite': favorite,
+    'inHistory': inHistory,
     if (favoritedAt != null) 'favoritedAt': favoritedAt!.toIso8601String(),
   };
 
@@ -132,6 +139,7 @@ class OnlineReadingEntry {
       lastReadAt: lastReadAt,
       favorite: raw['favorite'] == true,
       favoritedAt: favTime,
+      inHistory: raw['inHistory'] != false,
     );
   }
 }
@@ -152,9 +160,9 @@ class OnlineReadingManager extends ChangeNotifier {
 
   bool get isLoaded => _loaded;
 
-  /// 最近阅读记录（最新在前）
+  /// 最近阅读记录（最新在前；清空历史时收藏项会隐藏但不删除）
   List<OnlineReadingEntry> get historyEntries {
-    final list = _entries.values.toList()
+    final list = _entries.values.where((e) => e.inHistory).toList()
       ..sort((a, b) => b.lastReadAt.compareTo(a.lastReadAt));
     return List.unmodifiable(list);
   }
@@ -240,6 +248,7 @@ class OnlineReadingManager extends ChangeNotifier {
       lastReadAt: now,
       favorite: existing?.favorite ?? false,
       favoritedAt: existing?.favoritedAt,
+      inHistory: true,
     );
     _entries[key] = entry;
     notifyListeners();
@@ -275,6 +284,7 @@ class OnlineReadingManager extends ChangeNotifier {
       lastReadAt: existing?.lastReadAt ?? now,
       favorite: nextFavorite,
       favoritedAt: nextFavorite ? now : null,
+      inHistory: existing?.inHistory ?? true,
     );
     _entries[key] = entry;
     notifyListeners();
@@ -292,11 +302,15 @@ class OnlineReadingManager extends ChangeNotifier {
     final key = '$sourceId|$comicId';
     final existing = _entries[key];
     if (existing == null) return;
-    _entries[key] = existing.copyWith(
-      favorite: favorite,
-      favoritedAt: favorite ? DateTime.now() : null,
-      clearFavoritedAt: !favorite,
-    );
+    if (!favorite && !existing.inHistory) {
+      _entries.remove(key);
+    } else {
+      _entries[key] = existing.copyWith(
+        favorite: favorite,
+        favoritedAt: favorite ? DateTime.now() : null,
+        clearFavoritedAt: !favorite,
+      );
+    }
     notifyListeners();
     await _saveNow();
   }
@@ -305,6 +319,30 @@ class OnlineReadingManager extends ChangeNotifier {
   Future<void> removeEntry(OnlineReadingEntry entry) async {
     await ensureLoaded();
     if (_entries.remove(entry.key) == null) return;
+    notifyListeners();
+    await _saveNow();
+  }
+
+  /// 一键清空历史记录：删除未收藏记录，收藏项保留但不再显示在历史中。
+  Future<void> clearHistory() async {
+    await ensureLoaded();
+    final removeKeys = <String>[];
+    var changed = false;
+    for (final entry in _entries.entries.toList()) {
+      if (entry.value.favorite) {
+        if (entry.value.inHistory) {
+          _entries[entry.key] = entry.value.copyWith(inHistory: false);
+          changed = true;
+        }
+      } else {
+        removeKeys.add(entry.key);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    for (final key in removeKeys) {
+      _entries.remove(key);
+    }
     notifyListeners();
     await _saveNow();
   }

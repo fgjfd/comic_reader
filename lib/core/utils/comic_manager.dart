@@ -334,6 +334,13 @@ class ComicManager {
     }
   }
 
+  /// 一键清空本地阅读历史（进度 + 自动书签；保留书架漫画与手动书签）
+  Future<void> clearHistory() async {
+    await ComicService.clearAllReadingProgress();
+    await bookmarkManager.clearAutoBookmarks();
+    _notifyLibraryChanged();
+  }
+
   Future<Map<String, int>?> loadReadingProgress(String comicName) async {
     try {
       return await ComicService.loadReadingProgress(comicName);
