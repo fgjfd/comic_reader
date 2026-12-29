@@ -66,12 +66,74 @@ class AppConfig {
     await saveNow();
   }
 
-  /// 下载线程数（同时下载图片数，1~8，默认双线程）
+  /// 下载线程数（同时下载图片数，1~4，默认双线程）
   int _downloadThreads = 2;
   int get downloadThreads => _downloadThreads;
   Future<void> setDownloadThreads(int value) async {
-    _downloadThreads = value.clamp(1, 8);
+    _downloadThreads = value.clamp(1, 4);
     await saveNow();
+  }
+
+  /// 自定义漫画下载目录；为空表示使用默认的 `<应用数据目录>/comics`
+  String? _downloadPath;
+  String? get downloadPath => _downloadPath;
+  Future<void> setDownloadPath(String? path) async {
+    final trimmed = path?.trim() ?? '';
+    _downloadPath = trimmed.isEmpty ? null : trimmed;
+    await saveNow();
+  }
+
+  /// 清除全部数据时恢复所有设置为默认值（不立即写回配置文件）
+  void resetToDefaultsInMemory() {
+    _saveDebounce?.cancel();
+    _saveDebounce = null;
+    _importMode = ImportMode.progressive;
+    _themeMode = AppThemeMode.light;
+    _clickHapticsEnabled = false;
+    _vibrationStyle = AppVibrationStyle.system;
+    _vibrationStrength = 3;
+    _downloadThreads = 2;
+    _downloadPath = null;
+    _epubFontSize = 17.0;
+    _epubLineHeight = 1.6;
+    _epubJustify = false;
+    _readerBackground = 'theme';
+    _epubLetterSpacing = 0;
+    _homeSortMode = 0;
+    _homeDefaultOrderCustom = false;
+    _epubPrefetchChapters = 8;
+    _homeGridSize = 1;
+    _comicReadingMode = 0;
+    _comicDecodeQuality = 0;
+    _comicFilterQuality = 0;
+    _comicBrightness = 0.0;
+    _comicContrast = 1.0;
+    _comicSaturation = 1.0;
+    _comicGrayscale = false;
+    _comicInvert = false;
+    _pdfPageMode = 0;
+    _pdfOversample = 1.0;
+    _pdfTileHeight = 4096;
+    _pdfPreviewWidth = 480;
+    _pdfRenderConcurrency = 2;
+    _importConcurrency = 2;
+    _importThreads = 2;
+    _swipeChapterSwitch = true;
+    _swipeChapterVelocity = 200;
+    _pageSwitchResistance = 0.15;
+    _scrollSpeedRatio = 1.0;
+    _scrollFlingMultiplier = 0.85;
+    _scrollFriction = 0.020;
+    _scrollPhysicsTuned = true;
+    _txtSplitByParagraph = true;
+    _txtParagraphsPerChapter = 60;
+    _txtLinesPerChapter = 300;
+    _edgeChapterSwitch = true;
+    _edgeSwipeThreshold = 0.25;
+    _themeFontFamily = null;
+    _themeFontScale = 1.0;
+    _epubFontFamily = null;
+    _importedFonts = [];
   }
 
   /// 电子书阅读字号（默认 17）
@@ -376,8 +438,10 @@ class AppConfig {
           json['downloadThreads'],
           2,
           1,
-          8,
+          4,
         );
+        final rawDownloadPath = json['downloadPath']?.toString().trim() ?? '';
+        _downloadPath = rawDownloadPath.isEmpty ? null : rawDownloadPath;
         _epubFontSize = (json['epubFontSize'] as num?)?.toDouble() ?? 17.0;
         _epubLineHeight = (json['epubLineHeight'] as num?)?.toDouble() ?? 1.6;
         _epubJustify = json['epubJustify'] ?? false;
@@ -639,6 +703,7 @@ class AppConfig {
         'vibrationStyle': _vibrationStyle.name,
         'vibrationStrength': _vibrationStrength,
         'downloadThreads': _downloadThreads,
+        if (_downloadPath != null) 'downloadPath': _downloadPath,
         'epubFontSize': _epubFontSize,
         'epubLineHeight': _epubLineHeight,
         'epubJustify': _epubJustify,

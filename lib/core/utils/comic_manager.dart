@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import '../models/comic_model.dart';
 import '../services/comic_service.dart';
@@ -376,16 +377,17 @@ class ComicManager {
     }
 
     try {
-      // 1. 重命名磁盘目录（所有类型都存储在 comics/<name>/ 下）
+      // 1. 重命名磁盘目录（默认 comics/<name>/，自定义下载目录同样按实际所在目录处理）
       final appDir = await getApplicationDocumentsDirectory();
       final comicsDir = Directory(
         '${appDir.path}${Platform.pathSeparator}comics',
       );
-      final oldDir = Directory(
-        '${comicsDir.path}${Platform.pathSeparator}$oldName',
-      );
+      final resolvedDir = _resolveComicDir(comics[index]);
+      final oldDir =
+          resolvedDir ??
+          Directory('${comicsDir.path}${Platform.pathSeparator}$oldName');
       final newDir = Directory(
-        '${comicsDir.path}${Platform.pathSeparator}$trimmed',
+        '${oldDir.parent.path}${Platform.pathSeparator}$trimmed',
       );
       if (oldDir.existsSync() && !newDir.existsSync()) {
         await oldDir.rename(newDir.path);
@@ -441,6 +443,35 @@ class ComicManager {
     }
   }
 
+  /// 根据漫画章节/封面路径反推出其所在漫画目录（兼容自定义下载目录）。
+  Directory? _resolveComicDir(Comic comic) {
+    final rawPaths = <String>[
+      if (comic.coverImagePath?.isNotEmpty == true) comic.coverImagePath!,
+      for (final chapter in comic.chapters) ...[
+        if (chapter.path.isNotEmpty) chapter.path,
+        for (final image in chapter.images)
+          if (image.path.isNotEmpty) image.path,
+      ],
+    ];
+    final sep = Platform.pathSeparator;
+    final marker = '${sep}chapters$sep';
+    for (final raw in rawPaths) {
+      final normalized = p.normalize(raw);
+      final index = normalized.indexOf(marker);
+      if (index > 0) {
+        final dir = Directory(normalized.substring(0, index));
+        if (dir.existsSync()) return dir;
+      }
+      if (normalized.endsWith('${sep}chapters')) {
+        final dir = Directory(
+          normalized.substring(0, normalized.length - '${sep}chapters'.length),
+        );
+        if (dir.existsSync()) return dir;
+      }
+    }
+    return null;
+  }
+
   /// 替换路径前缀（用于目录重命名后同步章节/图片/封面路径）
   String _replacePathPrefix(String path, String oldPrefix, String newPrefix) {
     if (path.startsWith(oldPrefix)) {
@@ -455,9 +486,11 @@ class ComicManager {
     final Comic comic = comics[index];
     try {
       final appDir = await getApplicationDocumentsDirectory();
-      final comicDir = Directory(
-        '${appDir.path}${Platform.pathSeparator}comics${Platform.pathSeparator}${comic.name}',
-      );
+      final comicDir =
+          _resolveComicDir(comic) ??
+          Directory(
+            '${appDir.path}${Platform.pathSeparator}comics${Platform.pathSeparator}${comic.name}',
+          );
       if (!comicDir.existsSync()) {
         comicDir.createSync(recursive: true);
       }
@@ -705,5 +738,14 @@ class ComicManager {
       debugPrint('清除所有数据失败: $e');
       throw e;
     }
+  }
+
+  /// 统一清理数据后重置内存书架状态。
+  void resetAfterDataClear() {
+    comics = [];
+    _loadedFromDisk = true;
+    isLoading = false;
+    isImporting = false;
+    _notifyLibraryChanged();
   }
 }

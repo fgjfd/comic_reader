@@ -26,6 +26,34 @@ class ComicMergePlan {
 class ComicMergeService {
   ComicMergeService._();
 
+  static Directory? _resolveComicDir(Comic comic) {
+    final rawPaths = <String>[
+      if (comic.coverImagePath?.isNotEmpty == true) comic.coverImagePath!,
+      for (final chapter in comic.chapters) ...[
+        if (chapter.path.isNotEmpty) chapter.path,
+        for (final image in chapter.images)
+          if (image.path.isNotEmpty) image.path,
+      ],
+    ];
+    final sep = Platform.pathSeparator;
+    final marker = '${sep}chapters$sep';
+    for (final raw in rawPaths) {
+      final normalized = p.normalize(raw);
+      final index = normalized.indexOf(marker);
+      if (index > 0) {
+        final dir = Directory(normalized.substring(0, index));
+        if (dir.existsSync()) return dir;
+      }
+      if (normalized.endsWith('${sep}chapters')) {
+        final dir = Directory(
+          normalized.substring(0, normalized.length - '${sep}chapters'.length),
+        );
+        if (dir.existsSync()) return dir;
+      }
+    }
+    return null;
+  }
+
   static bool isDownloadedComic(Comic comic) =>
       comic.type == 'comic' &&
       (comic.sourceId?.trim().isNotEmpty ?? false) &&
@@ -156,8 +184,12 @@ class ComicMergeService {
     }
 
     final docs = await getApplicationDocumentsDirectory();
-    final comicsDir = Directory(p.join(docs.path, 'comics'));
-    final targetDir = Directory(p.join(comicsDir.path, actualTarget.name));
+    final targetDir =
+        _resolveComicDir(actualTarget) ??
+        Directory(p.join(docs.path, 'comics', actualTarget.name));
+    final sourceRoot =
+        _resolveComicDir(actualSource)?.parent ??
+        Directory(p.join(docs.path, 'comics'));
     final targetChaptersDir = Directory(p.join(targetDir.path, 'chapters'));
     if (!await targetChaptersDir.exists()) {
       await targetChaptersDir.create(recursive: true);
@@ -238,10 +270,10 @@ class ComicMergeService {
       await manager.removeComic(currentSourceIndex);
       if (actualSource.name != actualTarget.name) {
         try {
-          final sourceDir = Directory(
-            p.join(comicsDir.path, actualSource.name),
-          );
-          if (await sourceDir.exists()) await sourceDir.delete(recursive: true);
+          final sourceDir = _resolveComicDir(actualSource);
+          final fallback = Directory(p.join(sourceRoot.path, actualSource.name));
+          final dir = sourceDir ?? fallback;
+          if (await dir.exists()) await dir.delete(recursive: true);
         } catch (_) {}
       }
       return merged;

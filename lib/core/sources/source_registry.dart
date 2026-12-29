@@ -25,6 +25,7 @@ class SourceRegistry {
     'baozimh',
     'gmh',
     'haoduoman',
+    'haoguoman8_crawler',
   ];
 
   static final ValueNotifier<List<ComicSource>> notifier =

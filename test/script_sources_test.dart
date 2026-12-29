@@ -25,9 +25,14 @@ void main() {
           'baozimh',
           'gmh',
           'haoduoman',
+          'haoguoman8_crawler',
         ]),
       );
-      expect(ids.length, 8);
+      expect(ids.length, 9);
+      expect(
+        SourceRegistry.all.firstWhere((s) => s.id == 'haoguoman8_crawler').name,
+        '好国漫',
+      );
       final manwa = SourceRegistry.all.where((s) => s.id.startsWith('manwa'));
       expect(manwa.map((s) => s.name).toSet(), {'漫蛙1', '漫蛙2', '漫蛙3'});
       for (final source in SourceRegistry.all) {
@@ -112,6 +117,7 @@ void main() {
         'baozimh': '斗罗',
         'gmh': '斗罗',
         'haoduoman': '斗罗',
+        'haoguoman8_crawler': '斗破苍穹',
       }.entries) {
         test('${entry.key} 搜索→详情→章节→图片', () async {
           await SourceRegistry.ensureLoaded(force: true);
@@ -170,6 +176,41 @@ void main() {
           print('[${entry.key}] image bytes=${bytes.length}');
         }, timeout: const Timeout(Duration(minutes: 3)));
       }
+
+      test(
+        'haoguoman8_crawler 全部国家/题材分类、首页推荐、测速',
+        () async {
+          await SourceRegistry.ensureLoaded(force: true);
+          final source = SourceRegistry.all.firstWhere(
+            (s) => s.id == 'haoguoman8_crawler',
+          );
+          expect(source.name, '好国漫');
+          final latency = await source.measureLatency();
+          expect(latency, isNotNull, reason: '好国漫测速失败');
+          expect(source.categories, hasLength(24));
+          for (final cat in source.categories) {
+            final items = await source.fetchCategory(cat.id);
+            expect(
+              items,
+              isNotEmpty,
+              reason: '好国漫分类 ${cat.id} (${cat.name}) 无结果',
+            );
+            expect(
+              items.first.title.trim(),
+              isNotEmpty,
+              reason: '好国漫分类 ${cat.id} 标题为空',
+            );
+          }
+          final rec = await source.fetchRecommendations();
+          expect(rec, isNotEmpty, reason: '好国漫首页推荐为空');
+          expect(rec.first.title.trim(), isNotEmpty);
+          // ignore: avoid_print
+          print(
+            '[haoguoman8_crawler] latency=${latency}ms categories=${source.categories.length} recommend=${rec.length}',
+          );
+        },
+        timeout: const Timeout(Duration(minutes: 2)),
+      );
 
       test(
         'baozimh 非等长分段图片解码（我！天命大反派 第2话）',

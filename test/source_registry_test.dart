@@ -35,6 +35,7 @@ void main() {
         'baozimh',
         'gmh',
         'haoduoman',
+        'haoguoman8_crawler',
       ]),
     );
   });

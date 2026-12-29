@@ -157,8 +157,10 @@ HTML 时 `items` / `fields` 使用元素选择器（见下）。
   （小包子/G社漫画使用）。该载荷三段数据长度不一定完全相等，数据区也可能碰巧出现 `kD` / `W4s`；
   引擎会枚举附近的三等分候选分隔位置并用 Base64/JSON 解析校验，兼容各种段长分布（含除 3 余 1/2）。
 - `embedded`（`type: "aes-params-json"`）：从章节 HTML 匹配内嵌 `params` 字符串，经 JS 转义还原、Base64、
-  AES-CBC（`keyHex`，数据前 16 字节为 IV、PKCS7）解密为 JSON，再根据 `imagesPath`/`hostsPath`/`domainPath`/`base64Path`
-  拼接图片地址（好多漫使用）。
+  AES-CBC（`keyHex` 或 `keyUtf8`，数据前 16 字节为 IV、PKCS7）解密为 JSON，再根据
+  `imagesPath`/`hostsPath`/`domainPath`/`base64Path` 拼接图片地址（好多漫使用 `keyHex` + 默认 `base64Mode: "decode"`）。
+  好国漫使用 `keyUtf8` 与 `base64Mode: "encode"`（接口返回相对路径时先 UTF-8 后 Base64 再拼图床域名）；
+  可选 `statusPath`/`blockedStatusValues` 在 `comic_status=down` 时判定下架，`excludeContains` 过滤占位图/logo/avatar。
 
 ## 字段选择器（HTML / JSON 通用能力）
 

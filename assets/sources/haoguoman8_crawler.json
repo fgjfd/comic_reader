@@ -1,0 +1,239 @@
+{
+  "schema": 1,
+  "id": "haoguoman8_crawler",
+  "name": "好国漫",
+  "baseUrl": "https://www.haoguoman8.com/",
+  "imageReferer": "https://www.haoguoman8.com/",
+  "timeoutSeconds": 20,
+  "retries": 1,
+  "headers": {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    "Referer": "https://www.haoguoman8.com/"
+  },
+  "imageHeaders": {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+    "Referer": "https://www.haoguoman8.com/"
+  },
+  "speedTest": {
+    "request": {
+      "url": "{{base}}",
+      "format": "html",
+      "timeoutSeconds": 8,
+      "retries": 0
+    }
+  },
+  "categories": [
+    {"id": "area-guoman", "name": "国漫", "url": "https://www.haoguoman8.com/category/area/guoman"},
+    {"id": "area-riman", "name": "日漫", "url": "https://www.haoguoman8.com/category/area/riman"},
+    {"id": "area-hanman", "name": "韩漫", "url": "https://www.haoguoman8.com/category/area/hanman"},
+    {"id": "area-oumei", "name": "欧美", "url": "https://www.haoguoman8.com/category/area/oumei"},
+    {"id": "theme-rexue", "name": "热血", "url": "https://www.haoguoman8.com/category/theme/rexue"},
+    {"id": "theme-gedou", "name": "格斗", "url": "https://www.haoguoman8.com/category/theme/gedou"},
+    {"id": "theme-maoxian", "name": "冒险", "url": "https://www.haoguoman8.com/category/theme/maoxian"},
+    {"id": "theme-wuxia", "name": "武侠", "url": "https://www.haoguoman8.com/category/theme/wuxia"},
+    {"id": "theme-xianxia", "name": "仙侠", "url": "https://www.haoguoman8.com/category/theme/xianxia"},
+    {"id": "theme-kehuan", "name": "科幻", "url": "https://www.haoguoman8.com/category/theme/kehuan"},
+    {"id": "theme-qihuan", "name": "奇幻", "url": "https://www.haoguoman8.com/category/theme/qihuan"},
+    {"id": "theme-yineng", "name": "异能", "url": "https://www.haoguoman8.com/category/theme/yineng"},
+    {"id": "theme-chongsheng", "name": "重生", "url": "https://www.haoguoman8.com/category/theme/chongsheng"},
+    {"id": "theme-xuanyi", "name": "悬疑", "url": "https://www.haoguoman8.com/category/theme/xuanyi"},
+    {"id": "theme-tuili", "name": "推理", "url": "https://www.haoguoman8.com/category/theme/tuili"},
+    {"id": "theme-jingji", "name": "竞技", "url": "https://www.haoguoman8.com/category/theme/jingji"},
+    {"id": "theme-kongbu", "name": "恐怖", "url": "https://www.haoguoman8.com/category/theme/kongbu"},
+    {"id": "theme-gaoxiao", "name": "搞笑", "url": "https://www.haoguoman8.com/category/theme/gaoxiao"},
+    {"id": "theme-xiaoyuan", "name": "校园", "url": "https://www.haoguoman8.com/category/theme/xiaoyuan"},
+    {"id": "theme-dushi", "name": "都市", "url": "https://www.haoguoman8.com/category/theme/dushi"},
+    {"id": "theme-lianai", "name": "恋爱", "url": "https://www.haoguoman8.com/category/theme/lianai"},
+    {"id": "theme-baihe", "name": "百合", "url": "https://www.haoguoman8.com/category/theme/baihe"},
+    {"id": "theme-danmei", "name": "耽美", "url": "https://www.haoguoman8.com/category/theme/danmei"},
+    {"id": "theme-mengxi", "name": "萌系", "url": "https://www.haoguoman8.com/category/theme/mengxi"}
+  ],
+  "search": {
+    "request": {
+      "url": "{{base}}search?q={{keywordUrl}}",
+      "format": "html"
+    },
+    "items": {
+      "css": "div.is-comic-list div.media"
+    },
+    "fields": {
+      "id": {
+        "fallbacks": [
+          {
+            "css": "a.title",
+            "attr": "href",
+            "regex": "^/([^/?#]+)/?$",
+            "regexGroup": 1
+          },
+          {
+            "css": "a.image",
+            "attr": "href",
+            "regex": "^/([^/?#]+)/?$",
+            "regexGroup": 1
+          }
+        ]
+      },
+      "title": {
+        "fallbacks": [
+          {"css": "a.title"},
+          {"css": "a.image", "attr": "title"},
+          {"css": "a.image"}
+        ]
+      },
+      "coverUrl": {
+        "fallbacks": [
+          {
+            "css": ".media-left .image",
+            "attr": "data-original",
+            "absolute": true,
+            "excludeContains": ["placeholder", "blank.gif", "spacer", "logo", "avatar"]
+          },
+          {
+            "css": ".media-left img",
+            "attrs": ["data-original", "data-src", "src"],
+            "absolute": true,
+            "excludeContains": ["placeholder", "blank.gif", "spacer", "logo", "avatar"]
+          }
+        ]
+      },
+      "description": {
+        "fallbacks": [
+          {"css": "li.info"},
+          {"css": ".info"}
+        ]
+      },
+      "tags": {
+        "css": "a[href*='/category/theme/']"
+      }
+    }
+  },
+  "home": {
+    "request": {
+      "url": "{{base}}",
+      "format": "html"
+    },
+    "items": {
+      "css": "div.comic-item a[href]",
+      "hrefRegexAny": ["^/[0-9]+(?:-[A-Za-z0-9]+)?/?$"]
+    },
+    "fields": {
+      "id": {
+        "attr": "href",
+        "regex": "^/([^/?#]+)/?$",
+        "regexGroup": 1
+      },
+      "title": {
+        "fallbacks": [
+          {"css": ".name"},
+          {"css": "img", "attr": "alt"},
+          {"attr": "title"}
+        ]
+      },
+      "coverUrl": {
+        "css": ".image",
+        "attr": "data-original",
+        "absolute": true,
+        "excludeContains": ["placeholder", "blank.gif", "spacer", "logo", "avatar"]
+      }
+    }
+  },
+  "category": {
+    "request": {
+      "url": "{{categoryUrl}}",
+      "format": "html"
+    },
+    "items": {
+      "css": "div.is-comic-list div.media"
+    }
+  },
+  "detail": {
+    "infoRequest": {
+      "url": "{{base}}{{id}}",
+      "format": "html"
+    },
+    "fields": {
+      "title": {
+        "fallbacks": [
+          {"css": "h1.metas-title"},
+          {"css": "h1"},
+          {"css": "title"}
+        ]
+      },
+      "coverUrl": {
+        "fallbacks": [
+          {
+            "css": ".metas-image img",
+            "attrs": ["data-original", "data-src", "src"],
+            "absolute": true,
+            "excludeContains": ["placeholder", "blank.gif", "spacer", "logo", "avatar"]
+          },
+          {
+            "css": ".media-left img",
+            "attrs": ["data-original", "data-src", "src"],
+            "absolute": true,
+            "excludeContains": ["placeholder", "blank.gif", "spacer", "logo", "avatar"]
+          }
+        ]
+      },
+      "author": {
+        "fallbacks": [
+          {"css": "span.author"},
+          {"css": ".metas-body .author"}
+        ],
+        "removePrefixRegex": "^(作者|状态|地区|题材|标签)[：:]\\s*"
+      },
+      "description": {
+        "fallbacks": [
+          {"css": ".metas-desc p"},
+          {"css": ".metas-desc"}
+        ]
+      },
+      "tags": {
+        "css": ".metas-body a[href*='/category/theme/']"
+      }
+    },
+    "chapters": {
+      "items": {
+        "css": "ul.comic-chapters li a[href]"
+      },
+      "fields": {
+        "id": {
+          "attr": "href",
+          "absolute": true
+        },
+        "title": {
+          "fallbacks": [{"attr": "title"}, {}],
+          "default": "第{{index}}话"
+        }
+      },
+      "sort": {
+        "attr": "href",
+        "regex": "/([0-9]+)\\.html(?:[?#].*)?$",
+        "group": 1,
+        "order": "asc"
+      }
+    }
+  },
+  "images": {
+    "request": {
+      "url": "{{id}}",
+      "format": "html"
+    },
+    "embedded": {
+      "type": "aes-params-json",
+      "pattern": "params\\s*=\\s*'((?:\\\\.|[^'])*)'",
+      "keyUtf8": "5V&RoR%Jf@pJPydF",
+      "base64Mode": "encode",
+      "imagesPath": "chapter_images",
+      "hostsPath": "images_hosts",
+      "domainPath": "images_domain",
+      "base64Path": "images_base64",
+      "statusPath": "comic_status",
+      "blockedStatusValues": ["down"],
+      "excludeContains": ["placeholder", "blank.gif", "spacer", "logo", "avatar"]
+    }
+  }
+}

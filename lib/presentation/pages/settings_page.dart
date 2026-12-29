@@ -1,8 +1,13 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path/path.dart' as p;
 import '../../core/services/update_service.dart';
-import '../../core/utils/comic_manager.dart';
 import '../../core/utils/app_config.dart';
+import '../../core/utils/app_data_manager.dart';
+import '../../core/utils/comic_manager.dart';
+import '../../core/utils/download_manager.dart';
+import '../../core/utils/storage_paths.dart';
 import '../../core/themes/theme_controller.dart';
 import '../widgets/pressable.dart';
 import '../widgets/transfer_progress_dialog.dart';
@@ -28,6 +33,10 @@ class _SettingsPageState extends State<SettingsPage> {
   int _importThreads = 2;
   String _appVersion = '';
   bool _checkingUpdate = false;
+  String _defaultDownloadPath = '';
+  String _currentDownloadPath = '';
+  String _appDataRootPath = '';
+  String? _customDownloadPath;
 
   String get _displayVersion => _appVersion.isEmpty ? '1.20.1' : _appVersion;
 
@@ -36,6 +45,7 @@ class _SettingsPageState extends State<SettingsPage> {
     super.initState();
     _loadStatistics();
     _loadConfig();
+    _loadStoragePaths();
     _loadAppVersion();
     // 监听全局主题变化，切换主题时立即刷新当前页面
     _themeController.addListener(_onThemeChanged);
@@ -102,6 +112,218 @@ class _SettingsPageState extends State<SettingsPage> {
       _epubPrefetchChapters = appConfig.epubPrefetchChapters;
       _importThreads = appConfig.importThreads;
     });
+  }
+
+  Future<void> _loadStoragePaths() async {
+    try {
+      final root = await StoragePaths.appRootPath();
+      final defaultPath = await StoragePaths.defaultDownloadPath();
+      final currentPath = await StoragePaths.currentDownloadPath();
+      if (!mounted) return;
+      setState(() {
+        _appDataRootPath = root;
+        _defaultDownloadPath = defaultPath;
+        _currentDownloadPath = currentPath;
+        final custom = appConfig.downloadPath?.trim();
+        _customDownloadPath = custom == null || custom.isEmpty ? null : custom;
+      });
+    } catch (e) {
+      debugPrint('读取存储位置失败: $e');
+    }
+  }
+
+  Future<void> _showDownloadLocationDialog() async {
+    await _loadStoragePaths();
+    if (!mounted) return;
+    final isCustom = _customDownloadPath != null;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        final c = _themeController.colors;
+        return AlertDialog(
+          title: const Text('下载位置'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _pathLabel('默认位置'),
+                SelectableText(
+                  _defaultDownloadPath,
+                  style: TextStyle(fontSize: 12, color: c.secondaryText),
+                ),
+                const SizedBox(height: 12),
+                _pathLabel('当前位置'),
+                SelectableText(
+                  isCustom ? _currentDownloadPath : '$_currentDownloadPath（默认）',
+                  style: TextStyle(fontSize: 12, color: c.primaryText),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '更改下载位置仅影响之后的新下载任务；已下载的漫画保留在原位置，不受影响。',
+                  style: TextStyle(fontSize: 12, color: c.secondaryText),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            if (isCustom)
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, 'reset'),
+                child: const Text('恢复默认'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, 'change'),
+              child: const Text('更改位置'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('关闭'),
+            ),
+          ],
+        );
+      },
+    );
+    if (action == 'reset') {
+      await _applyDownloadLocation(null);
+    } else if (action == 'change') {
+      await _pickDownloadLocation();
+    }
+  }
+
+  Widget _pathLabel(String text) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: _themeController.colors.primaryText,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickDownloadLocation() async {
+    try {
+      if (!await StoragePaths.hasManageStoragePermission()) {
+        if (!mounted) return;
+        final go = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('需要文件访问权限'),
+            content: const Text(
+              '选择自定义下载位置需要访问共享文件夹的权限。授权后返回本页，再次点击「更改位置」即可选择文件夹。',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('取消'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('去授权'),
+              ),
+            ],
+          ),
+        );
+        if (go != true) return;
+        final granted = await StoragePaths.requestManageStoragePermission();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              granted
+                  ? '已获得文件访问权限，请再次点击「更改位置」选择文件夹'
+                  : '请在系统设置中允许访问所有文件，然后返回并再次点击「更改位置」',
+            ),
+          ),
+        );
+        return;
+      }
+      final selected = await FilePicker.platform.getDirectoryPath(
+        dialogTitle: '选择漫画下载文件夹',
+      );
+      if (selected == null || selected.trim().isEmpty) return;
+      await _applyDownloadLocation(selected);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('选择目录失败: $e')));
+    }
+  }
+
+  Future<void> _applyDownloadLocation(String? path) async {
+    if (path != null) {
+      final normalized = p.normalize(path.trim());
+      final error = await StoragePaths.validateDownloadDir(normalized);
+      if (error != null) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error)));
+        return;
+      }
+      final defaultPath = p.normalize(await StoragePaths.defaultDownloadPath());
+      await appConfig.setDownloadPath(normalized == defaultPath ? null : normalized);
+    } else {
+      await appConfig.setDownloadPath(null);
+    }
+    await DownloadManager.instance.refreshDownloadDirectory();
+    await _loadStoragePaths();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          _customDownloadPath == null ? '已恢复默认下载位置' : '下载位置已更新',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showAppDataLocationDialog() async {
+    await _loadStoragePaths();
+    if (!mounted) return;
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        final c = _themeController.colors;
+        return AlertDialog(
+          title: const Text('软件数据位置'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '所有软件与站点数据统一存放在下面这个应用数据文件夹中：',
+                  style: TextStyle(fontSize: 13, color: c.primaryText),
+                ),
+                const SizedBox(height: 8),
+                SelectableText(
+                  _appDataRootPath,
+                  style: TextStyle(fontSize: 12, color: c.secondaryText),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '包括：书架数据、设置、阅读进度、历史与收藏、书签、分组、导入的站点脚本、在线缓存和下载任务。\n'
+                  '漫画默认下载到该目录下的 comics 文件夹，也可以在「下载位置」中改为其它文件夹。',
+                  style: TextStyle(fontSize: 12, height: 1.5, color: c.secondaryText),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('关闭'),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Future<void> _loadStatistics() async {
@@ -348,7 +570,17 @@ class _SettingsPageState extends State<SettingsPage> {
       builder: (context) {
         return AlertDialog(
           title: const Text('确认清除所有数据'),
-          content: const Text('确定要清除所有漫画和书签吗？此操作不可撤销。'),
+          content: const SingleChildScrollView(
+            child: Text(
+              '将删除所有站点数据和软件数据：\n'
+              '• 书架漫画与已下载漫画文件\n'
+              '• 阅读进度、历史记录、收藏与书签\n'
+              '• 自定义分组、导入的站点脚本、在线缓存\n'
+              '• 下载任务与全部设置\n\n'
+              '自定义下载目录中仅删除本应用下载的漫画文件夹，不会删除其它文件。\n'
+              '此操作不可撤销。',
+            ),
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
@@ -359,7 +591,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 Navigator.pop(context);
                 await _clearAllData();
               },
-              child: const Text('清除'),
+              child: const Text('全部清除'),
             ),
           ],
         );
@@ -369,12 +601,18 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> _clearAllData() async {
     try {
-      await comicManager.clearAllData();
+      await AppDataManager.clearAllData();
+      if (!mounted) return;
+      await _themeController.load();
+      await _loadConfig();
+      await _loadStoragePaths();
+      if (!mounted) return;
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(const SnackBar(content: Text('所有数据已清除')));
-      _loadStatistics();
+      ).showSnackBar(const SnackBar(content: Text('所有站点数据和软件数据已清除')));
+      await _loadStatistics();
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('清除失败: $e')));
@@ -480,9 +718,23 @@ class _SettingsPageState extends State<SettingsPage> {
                     onTap: _showTransferSettings,
                   ),
                   _buildMenuItem(
+                    icon: Icons.folder_outlined,
+                    title: '下载位置',
+                    subtitle: _customDownloadPath == null
+                        ? '默认位置：$_defaultDownloadPath（点击更改）'
+                        : '当前位置：$_currentDownloadPath\n默认位置：$_defaultDownloadPath',
+                    onTap: _showDownloadLocationDialog,
+                  ),
+                  _buildMenuItem(
+                    icon: Icons.folder_special_outlined,
+                    title: '软件数据位置',
+                    subtitle: '统一存放：$_appDataRootPath',
+                    onTap: _showAppDataLocationDialog,
+                  ),
+                  _buildMenuItem(
                     icon: Icons.delete_forever,
                     title: '清除所有数据',
-                    subtitle: '清除所有漫画和书签',
+                    subtitle: '清除所有站点数据、漫画、历史、缓存和设置',
                     onTap: _showClearAllDataConfirmDialog,
                   ),
                   _buildMenuItem(

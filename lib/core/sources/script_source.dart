@@ -630,7 +630,10 @@ class ScriptComicSource implements ComicSource {
     final dynamic data;
     try {
       blob = SourceUtils.decodeBase64Loose(decodedText);
-      final key = _hexToBytes(spec['keyHex'] as String? ?? '');
+      final keyUtf8 = spec['keyUtf8'] as String? ?? '';
+      final key = keyUtf8.isNotEmpty
+          ? Uint8List.fromList(utf8.encode(keyUtf8))
+          : _hexToBytes(spec['keyHex'] as String? ?? '');
       final plain = SourceUtils.aesCbcDecrypt(key, blob);
       data = jsonDecode(utf8.decode(plain));
     } catch (e) {
@@ -638,6 +641,17 @@ class ScriptComicSource implements ComicSource {
       throw const SourceException('章节图片参数解密失败');
     }
     if (data is! Map) throw const SourceException('章节图片参数解析失败');
+    final statusPath = spec['statusPath'] as String? ?? '';
+    if (statusPath.isNotEmpty) {
+      final status = _stringValue(data[statusPath]).trim().toLowerCase();
+      final blocked = spec['blockedStatusValues'];
+      if (blocked is List &&
+          blocked.any(
+            (value) => _stringValue(value).trim().toLowerCase() == status,
+          )) {
+        throw const SourceException('漫画已下架，无法获取章节图片');
+      }
+    }
     final imagesKey = spec['imagesPath'] as String? ?? 'chapter_images';
     final rawImages = data[imagesKey];
     if (rawImages is! List) throw const SourceException('章节图片列表为空');
@@ -664,15 +678,31 @@ class ScriptComicSource implements ComicSource {
     final host = _stringValue(hostValue).trim().replaceAll(RegExp(r'/+$'), '');
     final base64Key = spec['base64Path'] as String? ?? 'images_base64';
     final useBase64 = data[base64Key] == true;
+    final base64Mode =
+        (spec['base64Mode'] as String? ?? 'decode').toLowerCase();
+    final excludeRaw = spec['excludeContains'];
+    final exclude = excludeRaw is List
+        ? excludeRaw
+              .map((e) => _stringValue(e).trim().toLowerCase())
+              .where((e) => e.isNotEmpty)
+              .toList()
+        : const <String>[];
     final out = <String>[];
     for (final rawItem in rawImages) {
       var item = _stringValue(rawItem).trim();
       if (item.isEmpty) continue;
-      if (useBase64) {
-        try {
-          item = utf8.decode(SourceUtils.decodeBase64Loose(item)).trim();
-        } catch (_) {
-          continue;
+      final initiallyAbsolute =
+          item.startsWith('http://') || item.startsWith('https://');
+      if (useBase64 && !initiallyAbsolute) {
+        if (base64Mode == 'encode') {
+          // 好国漫等站点：接口返回相对路径，需 UTF-8 后 Base64 再拼图床域名。
+          item = base64Encode(utf8.encode(item));
+        } else {
+          try {
+            item = utf8.decode(SourceUtils.decodeBase64Loose(item)).trim();
+          } catch (_) {
+            continue;
+          }
         }
         if (item.isEmpty) continue;
       }
@@ -682,11 +712,16 @@ class ScriptComicSource implements ComicSource {
           lower.startsWith('mailto:')) {
         continue;
       }
+      if (exclude.any(lower.contains)) continue;
       if (item.startsWith('//')) {
         item = 'https:$item';
       } else if (!item.startsWith('http://') && !item.startsWith('https://')) {
         if (host.isNotEmpty) {
-          item = '$host/${item.replaceAll(RegExp(r'^/+'), '')}';
+          if (useBase64 && base64Mode == 'encode') {
+            item = item.startsWith('/') ? '$host$item' : '$host/$item';
+          } else {
+            item = '$host/${item.replaceAll(RegExp(r'^/+'), '')}';
+          }
         } else {
           item = SourceUtils.absoluteUrl(baseUrl, item) ?? item;
         }

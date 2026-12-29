@@ -53,6 +53,7 @@ class _ComicViewPageState extends State<ComicViewPage> {
 
   final List<ComicImage> _allImages = [];
   final List<int> _chapterStartIndices = [];
+  final Set<int> _precachedPagedIndices = {};
   late final PageController _pageController;
 
   @override
@@ -141,6 +142,44 @@ class _ComicViewPageState extends State<ComicViewPage> {
           ? 0
           : rawIndex.clamp(0, _allImages.length - 1);
       _jumpToGlobalImage(globalIndex);
+      _schedulePagedPrecache(globalIndex);
+    });
+  }
+
+  int _pagedDecodeWidth(BuildContext context) {
+    // 翻页模式需要放大查看，至少保持 2x 解码；选择超清时提升到 2x/2.0x
+    final decodeScale = max(2.0, _comicDecodeScale());
+    return (MediaQuery.sizeOf(context).width *
+            MediaQuery.devicePixelRatioOf(context) *
+            decodeScale)
+        .round();
+  }
+
+  ImageProvider _pagedImageProvider(ComicImage image, int decodeWidth) {
+    return ResizeImage.resizeIfNeeded(
+      decodeWidth,
+      null,
+      FileImage(File(image.path)),
+    );
+  }
+
+  /// 预加载当前页前后相邻图片，避免第一次滑动时还停在 loading。
+  void _schedulePagedPrecache(int index) {
+    if (AppConfig().comicReadingMode == 0) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final decodeWidth = _pagedDecodeWidth(context);
+      for (final target in [index - 1, index + 1]) {
+        if (target < 0 || target >= _allImages.length) continue;
+        if (!_precachedPagedIndices.add(target)) continue;
+        final file = File(_allImages[target].path);
+        if (!file.existsSync()) continue;
+        final provider = _pagedImageProvider(_allImages[target], decodeWidth);
+        unawaited(
+          precacheImage(provider, context, onError: (_, _) {})
+              .catchError((_) {}),
+        );
+      }
     });
   }
 
@@ -223,6 +262,7 @@ class _ComicViewPageState extends State<ComicViewPage> {
 
   void _onPagedPageChanged(int index) {
     _applyPagedIndex(index);
+    _schedulePagedPrecache(index);
   }
 
   void _onPositionChanged() {
@@ -656,20 +696,21 @@ class _ComicViewPageState extends State<ComicViewPage> {
   /// 横向翻页（可缩放）图库：支持左翻/右翻，双击或双指缩放
   Widget _buildPagedGallery(BuildContext context, int readingMode) {
     final c = _themeController.colors;
-    final double decodeScale = _comicDecodeScale();
-    // 翻页模式需要放大查看，至少保持 2x 解码；选择超清时提升到 2x/2.0x
-    final int decodeWidth =
-        (MediaQuery.sizeOf(context).width *
-                MediaQuery.devicePixelRatioOf(context) *
-                max(2.0, decodeScale))
-            .round();
+    final int decodeWidth = _pagedDecodeWidth(context);
     final FilterQuality filterQuality = _comicImageFilterQuality();
     final ColorFilter? colorFilter = _buildComicColorFilter();
     final gallery = PhotoViewGallery.builder(
       itemCount: _allImages.length,
       pageController: _pageController,
       onPageChanged: _onPagedPageChanged,
-      scrollPhysics: const BouncingScrollPhysics(),
+      // 显式使用 PageView.reverse 处理日漫/港漫从右往左翻页；
+      // allowImplicitScrolling 让前后相邻页提前构建，翻页更跟手。
+      reverse: readingMode == 2,
+      allowImplicitScrolling: true,
+      gaplessPlayback: true,
+      // 参考 JHenTai 等成熟阅读器：翻页统一使用 ClampingScrollPhysics，
+      // 避免松垮的回弹/过度滚动，跟手后干脆停到整页。
+      scrollPhysics: const ClampingScrollPhysics(),
       // 背景由外层未加滤镜的 ColoredBox 绘制，避免背景色被反色/灰度影响
       backgroundDecoration: const BoxDecoration(color: Colors.transparent),
       loadingBuilder: (context, event) => Center(
@@ -686,11 +727,7 @@ class _ComicViewPageState extends State<ComicViewPage> {
       builder: (context, index) {
         final image = _allImages[index];
         return PhotoViewGalleryPageOptions(
-          imageProvider: ResizeImage.resizeIfNeeded(
-            decodeWidth,
-            null,
-            FileImage(File(image.path)),
-          ),
+          imageProvider: _pagedImageProvider(image, decodeWidth),
           minScale: PhotoViewComputedScale.contained,
           maxScale: PhotoViewComputedScale.covered * 3,
           initialScale: PhotoViewComputedScale.contained,
@@ -719,11 +756,7 @@ class _ComicViewPageState extends State<ComicViewPage> {
     final Widget content = colorFilter != null
         ? ColorFiltered(colorFilter: colorFilter, child: gallery)
         : gallery;
-    // 仅图库区域按阅读方向包裹，顶栏/底栏保持正常排版
-    return Directionality(
-      textDirection: readingMode == 2 ? TextDirection.rtl : TextDirection.ltr,
-      child: ColoredBox(color: c.comicReaderBackground, child: content),
-    );
+    return ColoredBox(color: c.comicReaderBackground, child: content);
   }
 
   void _handleChapterSwipePointerUp() {

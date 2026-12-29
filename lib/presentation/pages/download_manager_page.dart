@@ -22,6 +22,8 @@ class DownloadManagerPage extends StatefulWidget {
 class _DownloadManagerPageState extends State<DownloadManagerPage> {
   final ThemeController _themeController = ThemeController();
   final DownloadManager _manager = DownloadManager.instance;
+  bool _failedOnly = false;
+  final Set<String> _expandedTaskIds = <String>{};
 
   @override
   void initState() {
@@ -79,6 +81,9 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
   Widget build(BuildContext context) {
     final c = _themeController.colors;
     final tasks = _manager.tasks;
+    final failedTasks = tasks.where((t) => t.isFailedOrIncomplete).toList();
+    if (_failedOnly && failedTasks.isEmpty) _failedOnly = false;
+    final visibleTasks = _failedOnly ? failedTasks : tasks;
     final completed = tasks.where((t) => t.isCompleted).length;
     return Scaffold(
       backgroundColor: c.scaffoldBackground,
@@ -113,14 +118,16 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
       body: Column(
         children: [
           _buildThreadsBar(c),
+          if (failedTasks.isNotEmpty)
+            _buildFailedFilterBar(c, tasks.length, failedTasks.length),
           Expanded(
-            child: tasks.isEmpty
-                ? _buildEmpty(c)
+            child: visibleTasks.isEmpty
+                ? _buildEmpty(c, failedOnly: _failedOnly)
                 : ListView.builder(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
-                    itemCount: tasks.length,
+                    itemCount: visibleTasks.length,
                     itemBuilder: (context, index) =>
-                        _buildTaskCard(c, tasks[index]),
+                        _buildTaskCard(c, visibleTasks[index]),
                   ),
           ),
         ],
@@ -187,7 +194,92 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
     );
   }
 
-  Widget _buildEmpty(AppColorScheme c) {
+  Widget _buildFailedFilterBar(
+    AppColorScheme c,
+    int totalCount,
+    int failedCount,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: _buildFilterTab(
+              c,
+              label: '全部任务',
+              count: totalCount,
+              selected: !_failedOnly,
+              onTap: () => setState(() => _failedOnly = false),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: _buildFilterTab(
+              c,
+              label: '下载失败/异常',
+              count: failedCount,
+              selected: _failedOnly,
+              onTap: () => setState(() => _failedOnly = true),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFilterTab(
+    AppColorScheme c, {
+    required String label,
+    required int count,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Pressable(
+      pressedScale: 0.98,
+      enableHaptic: false,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+          color: selected
+              ? c.accent.withValues(alpha: 0.14)
+              : c.cardBackground,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: selected ? c.accent : c.divider.withValues(alpha: 0.6),
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: selected ? c.accent : c.primaryText,
+                ),
+              ),
+            ),
+            const SizedBox(width: 5),
+            Text(
+              '$count',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: selected ? c.accent : c.secondaryText,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEmpty(AppColorScheme c, {bool failedOnly = false}) {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
@@ -202,14 +294,16 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
                 borderRadius: BorderRadius.circular(24),
               ),
               child: Icon(
-                Icons.download_done_rounded,
+                failedOnly
+                    ? Icons.task_alt_rounded
+                    : Icons.download_done_rounded,
                 size: 36,
                 color: c.accent,
               ),
             ),
             const SizedBox(height: 16),
             Text(
-              '暂无下载任务',
+              failedOnly ? '暂无失败任务' : '暂无下载任务',
               style: TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w700,
@@ -218,7 +312,9 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
             ),
             const SizedBox(height: 8),
             Text(
-              '在漫画详情页下载公开章节后，任务会在后台继续运行。\n默认双线程下载，可同时下载 ${DownloadManager.maxConcurrentTasks} 个任务；\n退出应用后自动暂停，下次进入可继续下载。',
+              failedOnly
+                  ? '所有下载任务都已完成。'
+                  : '在漫画详情页下载公开章节后，任务会在后台继续运行。\n默认双线程下载，可同时下载 ${DownloadManager.maxConcurrentTasks} 个任务；\n退出应用后自动暂停，下次进入可继续下载。',
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 13,
@@ -244,12 +340,18 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
     final completedHasWarning =
         task.status == DownloadTaskStatus.completed &&
         (task.error?.isNotEmpty ?? false);
+    final failedChapters = task.failedChapterCount;
+    final canRetryFailed =
+        task.status == DownloadTaskStatus.completed && task.hasFailedChapters;
     final statusText = switch (task.status) {
       DownloadTaskStatus.downloading => task.statusMessage,
       DownloadTaskStatus.paused =>
         task.statusMessage == '正在取消…' ? '正在取消…' : '已暂停',
-      DownloadTaskStatus.completed =>
-        completedHasWarning ? '已完成（部分章节异常）· 已加入书架' : '已完成 · 已加入书架',
+      DownloadTaskStatus.completed => completedHasWarning
+          ? (failedChapters > 0
+                ? '已完成（$failedChapters 章失败/异常）· 已加入书架'
+                : '已完成（部分章节异常）· 已加入书架')
+          : '已完成 · 已加入书架',
       DownloadTaskStatus.failed => task.error ?? '下载失败',
       DownloadTaskStatus.queued => '排队中',
     };
@@ -333,7 +435,8 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
                 },
                 itemBuilder: (context) => [
                   if (task.status == DownloadTaskStatus.paused ||
-                      task.status == DownloadTaskStatus.failed)
+                      task.status == DownloadTaskStatus.failed ||
+                      canRetryFailed)
                     PopupMenuItem(
                       value: 'retry',
                       child: Row(
@@ -345,9 +448,11 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
                           ),
                           const SizedBox(width: 10),
                           Text(
-                            task.status == DownloadTaskStatus.failed
-                                ? '重试/继续'
-                                : '继续下载',
+                            canRetryFailed
+                                ? '重试失败章节'
+                                : (task.status == DownloadTaskStatus.failed
+                                      ? '重试/继续'
+                                      : '继续下载'),
                             style: TextStyle(color: c.primaryText),
                           ),
                         ],
@@ -439,7 +544,72 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
               ),
             ),
           ],
-          const SizedBox(height: 12),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () {
+                      setState(() {
+                        if (!_expandedTaskIds.add(task.id)) {
+                          _expandedTaskIds.remove(task.id);
+                        }
+                      });
+                    },
+                    icon: Icon(
+                      _expandedTaskIds.contains(task.id)
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 18,
+                    ),
+                    label: Text(
+                      _expandedTaskIds.contains(task.id)
+                          ? '收起章节进度'
+                          : '查看章节进度（${task.completedChapters}/${task.totalChapters}）',
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
+                    style: TextButton.styleFrom(
+                      foregroundColor: c.accent,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 4,
+                      ),
+                      minimumSize: const Size(0, 30),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                  ),
+                ),
+              ),
+              if (failedChapters > 0) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: completedHasWarning || task.status == DownloadTaskStatus.failed
+                        ? const Color(0xFFD98A1F).withValues(alpha: 0.12)
+                        : const Color(0xFFD84A4A).withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    '$failedChapters 章异常',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFFD98A1F),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          if (_expandedTaskIds.contains(task.id))
+            _buildChapterList(c, task),
+          const SizedBox(height: 8),
           Row(
             children: [
               if (task.status == DownloadTaskStatus.downloading)
@@ -470,15 +640,28 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
                     onTap: () => _manager.resume(task.id),
                   ),
                 )
-              else if (task.status == DownloadTaskStatus.completed)
+              else if (task.status == DownloadTaskStatus.completed) ...[
+                if (canRetryFailed) ...[
+                  Expanded(
+                    child: _actionButton(
+                      c,
+                      icon: Icons.refresh_rounded,
+                      label: '重试失败章节',
+                      onTap: () => _manager.resume(task.id),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
                 Expanded(
                   child: _actionButton(
                     c,
                     icon: Icons.menu_book_rounded,
-                    label: '查看书架漫画',
+                    label: canRetryFailed ? '书架漫画' : '查看书架漫画',
+                    outlined: canRetryFailed,
                     onTap: () => _openComic(task),
                   ),
                 ),
+              ],
               if (task.status == DownloadTaskStatus.downloading ||
                   task.status == DownloadTaskStatus.queued ||
                   task.status == DownloadTaskStatus.paused ||
@@ -494,6 +677,158 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
               ],
             ],
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildChapterList(AppColorScheme c, DownloadTask task) {
+    if (task.chapters.isEmpty) return const SizedBox.shrink();
+    final height = (task.chapters.length * 68.0).clamp(68.0, 320.0);
+    return Container(
+      margin: const EdgeInsets.only(top: 2, bottom: 6),
+      decoration: BoxDecoration(
+        color: c.scaffoldBackground.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: c.divider.withValues(alpha: 0.45)),
+      ),
+      child: SizedBox(
+        height: height,
+        child: ListView.separated(
+          padding: EdgeInsets.zero,
+          physics: const ClampingScrollPhysics(),
+          itemCount: task.chapters.length,
+          separatorBuilder: (context, index) => Divider(
+            height: 1,
+            indent: 10,
+            endIndent: 10,
+            color: c.divider.withValues(alpha: 0.35),
+          ),
+          itemBuilder: (context, index) =>
+              _buildChapterRow(c, task, index, task.chapters[index]),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildChapterRow(
+    AppColorScheme c,
+    DownloadTask task,
+    int index,
+    DownloadChapterTask chapter,
+  ) {
+    final active =
+        task.status == DownloadTaskStatus.downloading &&
+        task.activeChapterIndex == index;
+    final errorText = chapter.error?.trim() ?? '';
+    final canRetry =
+        !active &&
+        (chapter.incomplete ||
+            errorText.isNotEmpty ||
+            (!chapter.done &&
+                (task.status == DownloadTaskStatus.completed ||
+                    task.status == DownloadTaskStatus.failed)));
+    final total = chapter.imageCount;
+    final doneImages = chapter.downloadedImages;
+    final countLabel = total > 0
+        ? '$doneImages/$total 张'
+        : (doneImages > 0 ? '$doneImages 张' : '');
+    final Color color;
+    final String statusLabel;
+    if (active) {
+      color = c.accent;
+      statusLabel = '下载中${countLabel.isEmpty ? '' : ' · $countLabel'}';
+    } else if (chapter.done && !chapter.incomplete) {
+      color = const Color(0xFF1E9E6A);
+      statusLabel = '已完成${countLabel.isEmpty ? '' : ' · $countLabel'}';
+    } else if (chapter.done && chapter.incomplete) {
+      color = const Color(0xFFD98A1F);
+      statusLabel =
+          '部分失败${countLabel.isEmpty ? '' : ' · $countLabel'}${errorText.isEmpty ? '' : ' · $errorText'}';
+    } else if (errorText.isNotEmpty) {
+      color = const Color(0xFFD84A4A);
+      statusLabel = '失败 · $errorText';
+    } else {
+      color = c.secondaryText;
+      statusLabel = task.status == DownloadTaskStatus.paused ? '已暂停' : '等待下载';
+    }
+    final double? progressValue;
+    if (chapter.done && !chapter.incomplete) {
+      progressValue = 1;
+    } else if (total > 0) {
+      progressValue = (doneImages / total).clamp(0.0, 1.0);
+    } else if (active) {
+      progressValue = null;
+    } else {
+      progressValue = 0;
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 7, 6, 7),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  chapter.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: c.primaryText,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(3),
+                  child: LinearProgressIndicator(
+                    value: progressValue,
+                    minHeight: 3,
+                    backgroundColor: c.iconBackground,
+                    color: color,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  statusLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: color,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (canRetry) ...[
+            const SizedBox(width: 6),
+            TextButton.icon(
+              onPressed: () async {
+                final ok = await _manager.retryChapter(task.id, chapter.id);
+                if (!ok || !mounted) return;
+                ScaffoldMessenger.of(context)
+                  ..hideCurrentSnackBar()
+                  ..showSnackBar(
+                    SnackBar(
+                      duration: const Duration(seconds: 1),
+                      content: Text('已开始重试：${chapter.title}'),
+                    ),
+                  );
+              },
+              icon: const Icon(Icons.refresh_rounded, size: 15),
+              label: const Text('重试'),
+              style: TextButton.styleFrom(
+                foregroundColor: c.accent,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 30),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
+          ],
         ],
       ),
     );

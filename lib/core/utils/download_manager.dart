@@ -7,7 +7,6 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
 import '../models/comic_model.dart';
 import '../sources/comic_source.dart';
@@ -15,6 +14,7 @@ import '../sources/source_registry.dart';
 import 'app_config.dart';
 import 'comic_manager.dart';
 import 'image_dimension_reader.dart';
+import 'storage_paths.dart';
 
 /// 后台下载任务状态
 enum DownloadTaskStatus { queued, downloading, paused, completed, failed }
@@ -32,11 +32,22 @@ class DownloadChapterTask {
 
   /// 稳定章节目录名（基于源章节 ID 哈希；旧任务为空走历史目录）
   final String? dirKey;
-  final int imageCount;
+
+  /// 章节图片总数（获取到真实图片列表后会更新为准确数量）
+  int imageCount;
+
+  /// 该章节已成功保存的图片数（用于章节级进度展示）
+  int downloadedImages;
+
+  /// 该章节最近一次失败原因；成功后清空
+  String? error;
   bool done;
 
   /// 本次任务是否需要原子替换已有章节（下载到临时目录，成功后覆盖旧目录）
   bool replaceExisting;
+
+  /// 章节已入库但仍有图片缺失（用于完成后重试失败图片）
+  bool incomplete;
 
   DownloadChapterTask({
     required this.id,
@@ -45,8 +56,11 @@ class DownloadChapterTask {
     int? sourceIndex,
     this.dirKey,
     required this.imageCount,
+    this.downloadedImages = 0,
+    this.error,
     this.done = false,
     this.replaceExisting = false,
+    this.incomplete = false,
   }) : sourceIndex = sourceIndex ?? index;
 
   Map<String, dynamic> toJson() => {
@@ -56,8 +70,11 @@ class DownloadChapterTask {
     'sourceIndex': sourceIndex,
     'dirKey': dirKey,
     'imageCount': imageCount,
+    'downloadedImages': downloadedImages,
+    if (error != null) 'error': error,
     'done': done,
     'replaceExisting': replaceExisting,
+    'incomplete': incomplete,
   };
 
   factory DownloadChapterTask.fromJson(Map<String, dynamic> json) {
@@ -69,8 +86,11 @@ class DownloadChapterTask {
       sourceIndex: (json['sourceIndex'] as num?)?.toInt() ?? index,
       dirKey: json['dirKey']?.toString(),
       imageCount: (json['imageCount'] as num?)?.toInt() ?? 0,
+      downloadedImages: (json['downloadedImages'] as num?)?.toInt() ?? 0,
+      error: json['error']?.toString(),
       done: json['done'] == true,
       replaceExisting: json['replaceExisting'] == true,
+      incomplete: json['incomplete'] == true,
     );
   }
 }
@@ -86,6 +106,9 @@ class DownloadTask {
   final String coverUrl;
   final String comicDirName;
   final int skippedLockedChapters;
+
+  /// 该任务创建时使用的下载根目录（旧任务为空时回退默认 comics 目录）
+  final String downloadDir;
 
   /// 源站完整章节总数（用于书架显示“共 X 章 / Y 章可用”）
   final int sourceTotalChapters;
@@ -111,6 +134,9 @@ class DownloadTask {
   double speedBytesPerSec;
   int? etaSeconds;
 
+  /// 当前正在处理的章节下标（不持久化，仅用于 UI 显示章节级进度）
+  int? activeChapterIndex;
+
   String statusMessage;
   String? error;
 
@@ -124,6 +150,7 @@ class DownloadTask {
     required this.coverUrl,
     required this.comicDirName,
     required this.skippedLockedChapters,
+    this.downloadDir = '',
     this.sourceTotalChapters = 0,
     this.ownsComicDir = true,
     required this.chapters,
@@ -150,6 +177,26 @@ class DownloadTask {
   bool get isCompleted => status == DownloadTaskStatus.completed;
   bool get isFailed => status == DownloadTaskStatus.failed;
 
+  /// 失败/待补全的章节数量（实际失败章节 + 部分图片缺失章节）。
+  /// 下载中尚未轮到或尚未结束的章节不计入异常。
+  int get failedChapterCount => chapters.where((c) {
+    if (c.incomplete) return true;
+    if ((c.error?.trim().isNotEmpty ?? false)) return true;
+    if (!c.done &&
+        (status == DownloadTaskStatus.completed ||
+            status == DownloadTaskStatus.failed)) {
+      return true;
+    }
+    return false;
+  }).length;
+
+  bool get hasFailedChapters => failedChapterCount > 0;
+
+  /// 是否显示在「下载失败」列表或提供重试失败章节入口
+  bool get isFailedOrIncomplete =>
+      status == DownloadTaskStatus.failed ||
+      (status == DownloadTaskStatus.completed && hasFailedChapters);
+
   double get progress {
     if (chapters.isEmpty) return 0;
     if (status == DownloadTaskStatus.completed) return 1;
@@ -170,6 +217,7 @@ class DownloadTask {
     'author': author,
     'coverUrl': coverUrl,
     'comicDirName': comicDirName,
+    'downloadDir': downloadDir,
     'skippedLockedChapters': skippedLockedChapters,
     'sourceTotalChapters': sourceTotalChapters,
     'ownsComicDir': ownsComicDir,
@@ -218,6 +266,7 @@ class DownloadTask {
       author: json['author']?.toString() ?? '',
       coverUrl: json['coverUrl']?.toString() ?? '',
       comicDirName: json['comicDirName']?.toString() ?? '',
+      downloadDir: json['downloadDir']?.toString() ?? '',
       skippedLockedChapters:
           (json['skippedLockedChapters'] as num?)?.toInt() ?? 0,
       sourceTotalChapters: (json['sourceTotalChapters'] as num?)?.toInt() ?? 0,
@@ -233,6 +282,12 @@ class DownloadTask {
       error: json['error']?.toString(),
     );
   }
+}
+
+class _ChapterRetryDirective {
+  final Set<String> chapterIds = <String>{};
+  bool targetOnly = false;
+  bool resumePaused = false;
 }
 
 /// 全局后台下载管理器
@@ -262,12 +317,14 @@ class DownloadManager extends ChangeNotifier {
   final Set<String> _threadSwitchRequested = {};
   final Set<String> _activeTaskIds = {};
   final Set<String> _persistedDone = {};
+  final Map<String, _ChapterRetryDirective> _retryDirectives = {};
   final Map<String, List<({DateTime t, int bytes})>> _speedSamples = {};
   final Map<String, ComicSource> _testSources = {};
   Future<void> _saveChain = Future<void>.value();
   Future<void> _libraryChain = Future<void>.value();
 
   bool _initialized = false;
+  bool _suppressPersistence = false;
   bool _pumping = false;
   int _libraryRevision = 0;
   Timer? _ticker;
@@ -331,9 +388,9 @@ class DownloadManager extends ChangeNotifier {
     if (_initialized) return;
     _initialized = true;
     try {
-      final docs = await getApplicationDocumentsDirectory();
-      _comicsDir = Directory(p.join(docs.path, 'comics'));
-      _taskFile = File(p.join(docs.path, 'download_tasks.json'));
+      final docs = await StoragePaths.appRoot();
+      _comicsDir = await StoragePaths.downloadDir();
+      _taskFile = File(p.join(docs.path, StoragePaths.tasksFileName));
       await _load();
     } catch (e) {
       debugPrint('下载管理器初始化失败: $e');
@@ -353,6 +410,12 @@ class DownloadManager extends ChangeNotifier {
       unawaited(_pump());
     }
     _syncBackgroundDownloadService(force: true);
+  }
+
+  /// 设置中修改下载位置后刷新后续新任务使用的目录（已有任务保持各自原目录）。
+  Future<void> refreshDownloadDirectory() async {
+    _comicsDir = await StoragePaths.downloadDir();
+    notifyListeners();
   }
 
   Future<void> _load() async {
@@ -378,6 +441,7 @@ class DownloadManager extends ChangeNotifier {
   }
 
   Future<void> _save({bool force = false}) async {
+    if (_suppressPersistence) return;
     final file = _taskFile;
     if (file == null) return;
     if (!force) {
@@ -412,6 +476,7 @@ class DownloadManager extends ChangeNotifier {
     String? mergeComicName,
     int? sourceTotalChapters,
   }) async {
+    _suppressPersistence = false;
     await init();
     final manager = ComicManager();
     try {
@@ -419,9 +484,8 @@ class DownloadManager extends ChangeNotifier {
     } catch (e) {
       debugPrint('加载书架列表失败，继续创建下载: $e');
     }
-    final comicsDir = _comicsDir ??= Directory(
-      p.join((await getApplicationDocumentsDirectory()).path, 'comics'),
-    );
+    final comicsDir = await StoragePaths.downloadDir();
+    _comicsDir = comicsDir;
     if (!await comicsDir.exists()) await comicsDir.create(recursive: true);
 
     Comic? existingTarget;
@@ -478,6 +542,7 @@ class DownloadManager extends ChangeNotifier {
       author: detail.author,
       coverUrl: detail.coverUrl,
       comicDirName: comicName,
+      downloadDir: comicsDir.path,
       skippedLockedChapters: chapters.length - unlocked.length,
       sourceTotalChapters:
           sourceTotalChapters != null && sourceTotalChapters > 0
@@ -659,20 +724,119 @@ class DownloadManager extends ChangeNotifier {
   Future<void> resume(String taskId) async {
     final task = taskById(taskId);
     if (task == null) return;
-    if (task.status == DownloadTaskStatus.completed ||
-        task.status == DownloadTaskStatus.downloading ||
+    _suppressPersistence = false;
+    if (task.status == DownloadTaskStatus.downloading ||
         task.status == DownloadTaskStatus.queued) {
       return;
     }
+    final retryingCompleted = task.status == DownloadTaskStatus.completed;
+    if (retryingCompleted) {
+      // 已完成但存在异常章节：只重试失败章节与图片缺失章节。
+      if (!task.hasFailedChapters) return;
+      for (final chapter in task.chapters) {
+        if (chapter.done && chapter.incomplete) {
+          chapter.done = false;
+          chapter.incomplete = false;
+          // 已入库章节重新下载时先写临时目录，成功后原子替换，避免破坏旧内容。
+          chapter.replaceExisting = true;
+        }
+      }
+    }
     if (_cancelRequested.contains(taskId)) return;
+    _retryDirectives.remove(taskId);
     task.status = DownloadTaskStatus.queued;
     task.error = null;
-    task.statusMessage = '等待下载';
+    task.statusMessage = retryingCompleted ? '等待重试失败章节' : '等待下载';
+    // 上一轮完成时进度按 100% 计算，重试时恢复为按章节统计。
+    task.currentChapterTotal = 0;
+    task.currentChapterDone = 0;
     task.updatedAt = DateTime.now();
     await _save(force: true);
     notifyListeners();
     unawaited(_pump());
     _syncBackgroundDownloadService(force: true);
+  }
+
+  /// 单独重试某一失败/图片缺失章节。
+  ///
+  /// - 任务正在下载/排队时：把该章节加入优先重试队列，不等待其它章节全部结束；
+  /// - 任务已暂停/失败/已完成时：只重新执行这一个章节，完成后恢复相应任务状态。
+  Future<bool> retryChapter(String taskId, String chapterId) async {
+    _suppressPersistence = false;
+    final task = taskById(taskId);
+    if (task == null) return false;
+    final index = task.chapters.indexWhere((c) => c.id == chapterId);
+    if (index < 0) return false;
+    final chapter = task.chapters[index];
+    final activeChapter =
+        task.status == DownloadTaskStatus.downloading &&
+        task.activeChapterIndex == index;
+    if (activeChapter) return false;
+    if (chapter.done && !chapter.incomplete) return false;
+
+    final existingDirective = _retryDirectives[taskId];
+    if (existingDirective != null &&
+        existingDirective.chapterIds.contains(chapterId) &&
+        (task.status == DownloadTaskStatus.downloading ||
+            task.status == DownloadTaskStatus.queued)) {
+      return true;
+    }
+
+    final bool wasDone = chapter.done;
+    chapter.done = false;
+    chapter.incomplete = false;
+    chapter.error = null;
+    chapter.downloadedImages = 0;
+    if (wasDone) {
+      // 已入库但图片缺失的章节，重试时先下到临时目录再原子替换旧内容。
+      chapter.replaceExisting = true;
+    }
+
+    final directive = existingDirective ?? _ChapterRetryDirective();
+    directive.chapterIds.add(chapterId);
+    _retryDirectives[taskId] = directive;
+
+    if (task.status == DownloadTaskStatus.downloading ||
+        task.status == DownloadTaskStatus.queued) {
+      // 进行中的任务：不改变整体状态，worker 会在当前章节处理完后优先执行该章节。
+      task.updatedAt = DateTime.now();
+      await _save(force: true);
+      notifyListeners();
+      if (task.status == DownloadTaskStatus.queued) {
+        unawaited(_pump());
+      }
+      _syncBackgroundDownloadService(force: true);
+      return true;
+    }
+
+    final previousStatus = task.status;
+    directive.targetOnly = true;
+    directive.resumePaused = previousStatus == DownloadTaskStatus.paused;
+    task.status = DownloadTaskStatus.queued;
+    task.error = null;
+    task.statusMessage = '等待重试：${chapter.title}';
+    task.currentChapterTotal = 0;
+    task.currentChapterDone = 0;
+    task.speedBytesPerSec = 0;
+    task.etaSeconds = null;
+    task.updatedAt = DateTime.now();
+    await _save(force: true);
+    notifyListeners();
+    unawaited(_pump());
+    _syncBackgroundDownloadService(force: true);
+    return true;
+  }
+
+  int? _takePendingRetryIndex(DownloadTask task) {
+    final directive = _retryDirectives[task.id];
+    if (directive == null || directive.chapterIds.isEmpty) return null;
+    while (directive.chapterIds.isNotEmpty) {
+      final chapterId = directive.chapterIds.first;
+      directive.chapterIds.remove(chapterId);
+      final index = task.chapters.indexWhere((c) => c.id == chapterId);
+      if (index >= 0) return index;
+    }
+    return null;
   }
 
   /// 取消未完成任务（删除已下载的临时目录与任务）；移除已完成记录不删书架内容
@@ -690,6 +854,7 @@ class DownloadManager extends ChangeNotifier {
       return;
     }
     _tasks.remove(task);
+    _retryDirectives.remove(taskId);
     if (task.status != DownloadTaskStatus.completed) {
       await _deleteTaskDir(task);
     }
@@ -698,15 +863,21 @@ class DownloadManager extends ChangeNotifier {
   }
 
   Future<void> clearCompleted() async {
+    final removedIds = _tasks
+        .where((t) => t.status == DownloadTaskStatus.completed)
+        .map((t) => t.id)
+        .toList();
     _tasks.removeWhere((t) => t.status == DownloadTaskStatus.completed);
+    for (final id in removedIds) {
+      _retryDirectives.remove(id);
+    }
     await _save(force: true);
     notifyListeners();
   }
 
   Future<void> _deleteTaskDir(DownloadTask task) async {
     try {
-      final comicsDir = _comicsDir;
-      if (comicsDir == null) return;
+      final comicsDir = await _taskComicsDir(task);
       final dir = Directory(p.join(comicsDir.path, task.comicDirName));
       if (!task.ownsComicDir) {
         // 合并任务只清理自己的临时替换目录，绝不删除已有书架漫画。
@@ -747,6 +918,42 @@ class DownloadManager extends ChangeNotifier {
         } catch (_) {}
       }
     }
+  }
+
+  Future<Directory> _taskComicsDir(DownloadTask task) async {
+    final custom = task.downloadDir.trim();
+    final dir = custom.isNotEmpty
+        ? Directory(custom)
+        : await StoragePaths.defaultDownloadDir();
+    if (!await dir.exists()) await dir.create(recursive: true);
+    return dir;
+  }
+
+  /// 清除全部应用数据前调用：停止活动任务并清空内存任务列表。
+  /// 磁盘目录/持久化文件由 AppDataManager 统一清理。
+  Future<void> clearAllForDataClear() async {
+    _suppressPersistence = true;
+    _comicSaveTimer?.cancel();
+    _comicSaveTimer = null;
+    for (final task in _tasks) {
+      if (task.status == DownloadTaskStatus.downloading ||
+          task.status == DownloadTaskStatus.queued) {
+        task.status = DownloadTaskStatus.paused;
+        task.statusMessage = '已停止';
+      }
+    }
+    _tasks.clear();
+    _cancelRequested.clear();
+    _threadSwitchRequested.clear();
+    _activeTaskIds.clear();
+    _persistedDone.clear();
+    _speedSamples.clear();
+    _retryDirectives.clear();
+    _backgroundServiceRunning = false;
+    _lastBackgroundNotification = null;
+    _lastBackgroundUpdate = DateTime.fromMillisecondsSinceEpoch(0);
+    await _invokeBackgroundMethod('stop');
+    notifyListeners();
   }
 
   static String _chapterDirKey(String chapterId) {
@@ -1070,6 +1277,7 @@ class DownloadManager extends ChangeNotifier {
   }
 
   Future<void> _processTask(DownloadTask task) async {
+    task.activeChapterIndex = null;
     task.status = DownloadTaskStatus.downloading;
     task.error = null;
     task.statusMessage = '准备下载…';
@@ -1083,12 +1291,7 @@ class DownloadManager extends ChangeNotifier {
       _fail(task, '站点脚本不存在或已删除：${task.sourceName}');
       return;
     }
-    final comicsDir =
-        _comicsDir ??
-        Directory(
-          p.join((await getApplicationDocumentsDirectory()).path, 'comics'),
-        );
-    _comicsDir = comicsDir;
+    final comicsDir = await _taskComicsDir(task);
     final comicDir = Directory(p.join(comicsDir.path, task.comicDirName));
     if (!await comicDir.exists()) await comicDir.create(recursive: true);
 
@@ -1114,14 +1317,35 @@ class DownloadManager extends ChangeNotifier {
       debugPrint('下载封面失败（继续下载章节）: $e');
     }
 
-    final errors = <String>[];
-    for (var ci = 0; ci < task.chapters.length; ci++) {
-      final chapter = task.chapters[ci];
-      if (chapter.done) continue;
+    final directiveAtStart = _retryDirectives[task.id];
+    final targetOnly = directiveAtStart?.targetOnly ?? false;
+    final resumePausedAfterTarget = directiveAtStart?.resumePaused ?? false;
+
+    final attempted = <int>{};
+    var cursor = 0;
+    while (true) {
       if (!_canContinue(task)) {
+        task.activeChapterIndex = null;
         await _requeueForThreadSwitch(task);
         return;
       }
+      int? nextIndex = _takePendingRetryIndex(task);
+      if (nextIndex == null && !targetOnly) {
+        while (cursor < task.chapters.length &&
+            (task.chapters[cursor].done || attempted.contains(cursor))) {
+          cursor++;
+        }
+        if (cursor < task.chapters.length) {
+          nextIndex = cursor;
+          cursor++;
+        }
+      }
+      if (nextIndex == null) break;
+
+      final ci = nextIndex;
+      final chapter = task.chapters[ci];
+      attempted.add(ci);
+      task.activeChapterIndex = ci;
 
       task.statusMessage = '正在获取章节：${chapter.title}';
       task.currentChapterTotal = 0;
@@ -1133,18 +1357,31 @@ class DownloadManager extends ChangeNotifier {
       try {
         images = await source.getChapterImages(chapter.id);
       } catch (e) {
-        errors.add('《${chapter.title}》: ${_errorMessage(e)}');
+        chapter.done = false;
+        chapter.incomplete = false;
+        chapter.error = _errorMessage(e);
+        task.activeChapterIndex = null;
+        await _save(force: true);
+        notifyListeners();
         continue;
       }
       if (!_canContinue(task)) {
+        task.activeChapterIndex = null;
         await _requeueForThreadSwitch(task);
         return;
       }
       if (images.isEmpty) {
-        errors.add('《${chapter.title}》没有可用图片');
+        chapter.done = false;
+        chapter.incomplete = false;
+        chapter.error = '没有可用图片';
+        task.activeChapterIndex = null;
+        await _save(force: true);
+        notifyListeners();
         continue;
       }
 
+      chapter.imageCount = images.length;
+      chapter.error = null;
       final finalChapterDir = _finalChapterDir(comicDir, chapter, ci);
       final chapterDir = _workChapterDir(comicDir, task, chapter, ci);
       if (!await chapterDir.exists()) await chapterDir.create(recursive: true);
@@ -1153,6 +1390,7 @@ class DownloadManager extends ChangeNotifier {
       for (var i = 0; i < images.length; i++) {
         if (existing.containsKey(i)) matched++;
       }
+      chapter.downloadedImages = matched;
       task.currentChapterTotal = images.length;
       task.currentChapterDone = matched;
       if (task.plannedImages <
@@ -1164,6 +1402,7 @@ class DownloadManager extends ChangeNotifier {
 
       final results = await _downloadChapterImages(
         task: task,
+        chapter: chapter,
         source: source,
         images: images,
         chapterDir: chapterDir,
@@ -1172,15 +1411,22 @@ class DownloadManager extends ChangeNotifier {
       if (task.status == DownloadTaskStatus.paused ||
           task.status == DownloadTaskStatus.failed ||
           _cancelRequested.contains(task.id)) {
+        chapter.downloadedImages = results.where((f) => f != null).length;
+        task.activeChapterIndex = null;
         await _requeueForThreadSwitch(task);
         await _save(force: true);
+        notifyListeners();
         return;
       }
 
       final savedCount = results.where((f) => f != null).length;
       final failedCount = images.length - savedCount;
+      chapter.imageCount = images.length;
+      chapter.downloadedImages = savedCount;
       if (savedCount == 0 || failedCount > savedCount) {
-        errors.add('《${chapter.title}》失败图片过多（$failedCount/${images.length}）');
+        chapter.done = false;
+        chapter.incomplete = false;
+        chapter.error = '失败图片过多（$failedCount/${images.length}）';
       } else {
         if (chapter.replaceExisting) {
           // 新内容先下载到临时目录，成功后替换旧章节，避免失败时破坏原章节。
@@ -1193,10 +1439,10 @@ class DownloadManager extends ChangeNotifier {
           chapter.replaceExisting = false;
         }
         chapter.done = true;
-        if (failedCount > 0) {
-          errors.add('《${chapter.title}》有 $failedCount 张图片失败');
-        }
+        chapter.incomplete = failedCount > 0;
+        chapter.error = failedCount > 0 ? '有 $failedCount 张图片失败' : null;
       }
+      task.activeChapterIndex = null;
       task.currentChapterTotal = 0;
       task.currentChapterDone = 0;
       task.statusMessage = chapter.done
@@ -1219,13 +1465,34 @@ class DownloadManager extends ChangeNotifier {
       }
     }
 
+    task.activeChapterIndex = null;
     if (!_canContinue(task)) {
       await _requeueForThreadSwitch(task);
       return;
     }
 
+    final directive = _retryDirectives[task.id];
+    if (directive != null && directive.chapterIds.isEmpty) {
+      _retryDirectives.remove(task.id);
+    }
+
+    if (targetOnly &&
+        resumePausedAfterTarget &&
+        task.chapters.any((c) => !c.done || c.incomplete)) {
+      task.status = DownloadTaskStatus.paused;
+      task.speedBytesPerSec = 0;
+      task.etaSeconds = null;
+      task.statusMessage = '已暂停';
+      task.updatedAt = DateTime.now();
+      await _save(force: true);
+      notifyListeners();
+      _syncBackgroundDownloadService(force: true);
+      return;
+    }
+
+    final allErrors = _collectChapterErrors(task);
     if (task.completedChapters == 0) {
-      _fail(task, errors.isEmpty ? '没有可下载的公开章节' : errors.first);
+      _fail(task, allErrors.isEmpty ? '没有可下载的公开章节' : allErrors.first);
       return;
     }
 
@@ -1243,10 +1510,10 @@ class DownloadManager extends ChangeNotifier {
       }
       await _cleanupTaskTempDirs(task, comicDir);
       task.status = DownloadTaskStatus.completed;
-      task.statusMessage = errors.isEmpty
+      task.statusMessage = allErrors.isEmpty
           ? '已完成，已加入书架'
-          : '已完成（${errors.length} 项异常），已加入书架';
-      task.error = errors.isEmpty ? null : errors.join('；');
+          : '已完成（${allErrors.length} 项异常），已加入书架';
+      task.error = allErrors.isEmpty ? null : allErrors.join('；');
       task.speedBytesPerSec = 0;
       task.etaSeconds = 0;
       task.currentChapterTotal = 0;
@@ -1259,12 +1526,28 @@ class DownloadManager extends ChangeNotifier {
     }
   }
 
+  List<String> _collectChapterErrors(DownloadTask task) {
+    final errors = <String>[];
+    for (final chapter in task.chapters) {
+      final error = chapter.error?.trim() ?? '';
+      if (error.isNotEmpty) {
+        errors.add('《${chapter.title}》$error');
+      } else if (!chapter.done) {
+        errors.add('《${chapter.title}》未完成');
+      } else if (chapter.incomplete) {
+        errors.add('《${chapter.title}》有图片缺失');
+      }
+    }
+    return errors;
+  }
+
   bool _canContinue(DownloadTask task) =>
       task.status == DownloadTaskStatus.downloading &&
       !_cancelRequested.contains(task.id);
 
   void _fail(DownloadTask task, String message) {
     task.status = DownloadTaskStatus.failed;
+    task.activeChapterIndex = null;
     task.error = message;
     task.statusMessage = '下载失败';
     task.speedBytesPerSec = 0;
@@ -1304,8 +1587,10 @@ class DownloadManager extends ChangeNotifier {
     _activeTaskIds.clear();
     _speedSamples.clear();
     _persistedDone.clear();
+    _retryDirectives.clear();
     _testSources.clear();
     _initialized = false;
+    _suppressPersistence = false;
     _pumping = false;
     _taskFile = null;
     _comicsDir = null;
@@ -1315,12 +1600,13 @@ class DownloadManager extends ChangeNotifier {
 
   Future<List<File?>> _downloadChapterImages({
     required DownloadTask task,
+    required DownloadChapterTask chapter,
     required ComicSource source,
     required List<SourceImage> images,
     required Directory chapterDir,
     required Map<int, File> existing,
   }) async {
-    final maxConcurrency = AppConfig().downloadThreads.clamp(1, 8);
+    final maxConcurrency = AppConfig().downloadThreads.clamp(1, 4);
     const maxAttempts = 3;
     final results = List<File?>.filled(images.length, null);
     var nextIndex = 0;
@@ -1351,6 +1637,7 @@ class DownloadManager extends ChangeNotifier {
             await file.writeAsBytes(bytes, flush: true);
             results[i] = file;
             task.downloadedImages++;
+            chapter.downloadedImages++;
             task.downloadedBytes += bytes.length;
             task.currentChapterDone++;
             task.updatedAt = DateTime.now();
@@ -1407,6 +1694,7 @@ class DownloadManager extends ChangeNotifier {
           ? _finalChapterDir(comicDir, ch, i)
           : _workChapterDir(comicDir, task, ch, i);
       final map = _scanChapterDir(dir);
+      ch.downloadedImages = map.length;
       count += map.length;
       for (final file in map.values) {
         try {

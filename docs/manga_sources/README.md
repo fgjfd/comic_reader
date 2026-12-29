@@ -31,6 +31,7 @@
 - `baozimh.json`：小包子（公开 SSR HTML + `v2.apikk.top` 章节/图片接口 + J7r 变长分段混淆图片列表解码 + 分类/推荐）
 - `gmh.json`：G社漫画（移动公开 HTML + `v2.apikk.top` 章节/图片接口 + J7r 变长分段混淆图片列表解码 + 分类/推荐）
 - `haoduoman.json`：好多漫（公开 HTML + 章节页内嵌 `params` AES-CBC 本地解密 + 分类/推荐）
+- `haoguoman8_crawler.json`：好国漫（公开 SSR HTML + 搜索/24 个国家与题材分类/首页推荐/详情章节，UTF-8 密钥 AES-CBC 解密章节图片参数，图片必须携带站点 Referer）
 
 在线阅读器顶栏新增星标收藏并自动记录当前章节/图片位置；历史页合并本地与在线阅读记录，
 「我的 → 我的收藏」点击条目可重新获取详情并定位到上次阅读章节/图片。数据持久化到
@@ -77,8 +78,15 @@
   章节列表走 `/api/v2/manga/get?mid={{mid}}&mode=all`，章节/图片解码流程相同。
 - **好多漫 `haoduoman`**：首页/搜索/分类解析 `/manhua/{id}` 卡片；详情页 `h1.metas-title` /
   `.metas-image img`，章节列表 `ul.comic-chapters li a` 按 URL 末尾数字排序；
-  章节页 `params = '...'` 经 JS 字符串反转义、Base64、AES-CBC（key hex
+  章节页 `params = '...'` → JS 字符串反转义、Base64、AES-CBC（key hex
   `355626526f52254a6640704a50796446`，前 16 字节 IV）解密为 JSON 后拼接图片地址。
+- **好国漫 `haoguoman8_crawler`**：首页解析 `.comic-item a` 卡片；搜索/分类解析 `.is-comic-list .media`
+  （标题 `a.title`、封面 `.media-left .image` 的 `data-original`）；详情 `h1.metas-title`、
+  `.metas-image img`、作者/简介/题材、`ul.comic-chapters li a`（DOM 顺序即 01→N，附数字排序兜底）；
+  章节页 `params = '...'` → JS 反转义、Base64、AES-CBC（key UTF-8 `5V&RoR%Jf@pJPydF`，前 16 字节 IV），
+  解密 `chapter_images` 优先使用完整 URL，相对路径按 `images_base64` 规则（编码模式）拼图床域名；
+  `comic_status=down` 章节直接判为下架，过滤 logo/avatar/placeholder/blank.gif/spacer 占位图；
+  封面与章节图片请求均携带 `Referer: https://www.haoguoman8.com/`。
 - **在线阅读记录与收藏**：阅读器按章节/图片记录位置，收藏与历史保存到 `online_reading.json`；
   「我的 → 我的收藏」点击可回到上次阅读位置。
 - **后台下载到书架**：按本地漫画目录结构保存到 `comics/<书名>/`，生成 `Comic/Chapter/ComicImage`

@@ -417,6 +417,18 @@ class OnlineReadingManager extends ChangeNotifier {
   /// 立即落盘（供退出/测试使用）。
   Future<void> flush() => _saveNow();
 
+  /// 清除全部数据时同步清空内存中的在线阅读历史与收藏（不写回磁盘）。
+  void clearAllData() {
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    _entries.clear();
+    _dirty = false;
+    _loaded = true;
+    _loading = null;
+    _file = null;
+    notifyListeners();
+  }
+
   @visibleForTesting
   Future<void> resetForTest() async {
     _saveTimer?.cancel();

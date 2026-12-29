@@ -177,22 +177,22 @@ class _ReadingPreferencesPageState extends State<ReadingPreferencesPage> {
                         ),
                         RadioListTile<int>(
                           title: Text(
-                            '横向翻页（左翻）',
+                            '左右翻页（从左往右）',
                             style: TextStyle(color: c.primaryText),
                           ),
                           subtitle: Text(
-                            '左右翻页，双指/双击缩放；东/西式从左往右阅读',
+                            '左右滑动翻页，适合国漫/韩漫等从左往右阅读；支持双指/双击缩放',
                             style: TextStyle(color: c.secondaryText),
                           ),
                           value: 1,
                         ),
                         RadioListTile<int>(
                           title: Text(
-                            '横向翻页（右翻）',
+                            '左右翻页（从右往左）',
                             style: TextStyle(color: c.primaryText),
                           ),
                           subtitle: Text(
-                            '适合日漫/港漫的从右往左阅读；双指/双击缩放',
+                            '左右滑动翻页，适合日漫/港漫等从右往左阅读；支持双指/双击缩放',
                             style: TextStyle(color: c.secondaryText),
                           ),
                           value: 2,

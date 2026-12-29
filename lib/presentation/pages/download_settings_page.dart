@@ -15,7 +15,7 @@ class DownloadSettingsPage extends StatefulWidget {
 }
 
 class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
-  static const List<int> _options = [1, 2, 3, 4, 6, 8];
+  static const List<int> _options = [1, 2, 3, 4];
 
   final AppConfig _config = AppConfig();
   final ThemeController _themeController = ThemeController();
@@ -24,7 +24,7 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
   @override
   void initState() {
     super.initState();
-    _threads = _config.downloadThreads.clamp(1, 8);
+    _threads = _config.downloadThreads.clamp(1, 4);
     _themeController.addListener(_onThemeChanged);
   }
 
@@ -64,8 +64,7 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
       1 => '单线程',
       2 => '双线程（默认）',
       3 => '3 线程',
-      4 => '4 线程',
-      6 => '6 线程',
+      4 => '4 线程（最大）',
       _ => '$value 线程',
     };
   }
@@ -75,9 +74,8 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
       1 => '最稳定，占用带宽最少',
       2 => '推荐默认，速度与稳定平衡',
       3 => '稍微加快下载',
-      4 => '较快，适合网络较好时使用',
-      6 => '更快，部分站点可能限速',
-      _ => '最快，但更容易被站点限速或超时',
+      4 => '最大线程数，适合网络较好时使用',
+      _ => '最大 4 线程',
     };
   }
 
@@ -139,7 +137,7 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        '同时下载同一章节的多张图片，当前 ${_threads} 线程。默认双线程，线程越高越快，但部分站点可能限速。',
+                        '同时下载同一章节的多张图片，当前 ${_threads} 线程（最多 4 线程）。默认双线程，线程越高越快，但部分站点可能限速。',
                         style: TextStyle(
                           fontSize: 12.5,
                           height: 1.45,
@@ -154,7 +152,7 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
           ),
           const SizedBox(height: 18),
           Text(
-            '线程数',
+            '线程数（最多 4 线程）',
             style: TextStyle(
               fontSize: 15,
               fontWeight: FontWeight.w700,

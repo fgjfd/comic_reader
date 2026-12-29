@@ -197,4 +197,10 @@ class GroupManager {
     }
     if (changed) await _save();
   }
+
+  /// 统一清理数据后重置内存分组状态。
+  void resetAfterDataClear() {
+    groups = [];
+    _loaded = true;
+  }
 }

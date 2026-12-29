@@ -143,7 +143,7 @@ class _PreferencesPageState extends State<PreferencesPage> {
                   _buildMenuItem(
                     icon: Icons.menu_book_outlined,
                     title: '阅读偏好',
-                    subtitle: '滑动切章 / PDF 翻页模式 / 渲染参数',
+                    subtitle: '漫画阅读方式 / 滑动切章 / PDF 翻页模式 / 渲染参数',
                     onTap: () {
                       Navigator.push(
                         context,
@@ -169,7 +169,8 @@ class _PreferencesPageState extends State<PreferencesPage> {
                   _buildMenuItem(
                     icon: Icons.download_for_offline_outlined,
                     title: '下载设置',
-                    subtitle: '多线程下载 · 当前 ${AppConfig().downloadThreads} 线程（默认双线程）',
+                    subtitle:
+                        '多线程下载 · 当前 ${AppConfig().downloadThreads} 线程（默认双线程，最多 4 线程）',
                     onTap: () async {
                       await Navigator.push(
                         context,
