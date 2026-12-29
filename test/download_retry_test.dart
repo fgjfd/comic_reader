@@ -215,6 +215,184 @@ class _ActiveRetrySource implements ComicSource {
   }
 }
 
+class _NetworkFailSource implements ComicSource {
+  bool offline = true;
+
+  @override
+  String get id => 'fake_network_fail';
+
+  @override
+  String get name => '网络异常测试源';
+
+  @override
+  String get baseUrl => 'https://example.com/';
+
+  @override
+  String get imageReferer => baseUrl;
+
+  @override
+  Map<String, String> get imageHeaders => const {
+    'Referer': 'https://example.com/',
+  };
+
+  @override
+  List<SourceCategory> get categories => const [];
+
+  @override
+  Future<List<SourceComicSummary>> search(String keyword) async => const [];
+
+  @override
+  Future<List<SourceComicSummary>> fetchCategory(
+    String categoryId, {
+    int page = 1,
+  }) async => const [];
+
+  @override
+  Future<List<SourceComicSummary>> fetchRecommendations() async => const [];
+
+  @override
+  Future<int?> measureLatency() async => null;
+
+  @override
+  Future<SourceComicDetail> getDetail(String comicId) async =>
+      const SourceComicDetail(id: 'unused', title: 'unused');
+
+  @override
+  Future<List<SourceImage>> getChapterImages(String chapterId) async => [
+    SourceImage(url: 'https://example.com/$chapterId/1.jpg'),
+  ];
+
+  @override
+  Future<Uint8List> fetchImageBytes(String url) async {
+    if (offline) {
+      throw Exception('网络不可用，请检查网络连接');
+    }
+    return _fakeJpeg(7);
+  }
+}
+
+class _FlakyImageSource implements ComicSource {
+  int attempts = 0;
+
+  @override
+  String get id => 'fake_flaky_image';
+
+  @override
+  String get name => '失败图片自动重试测试源';
+
+  @override
+  String get baseUrl => 'https://example.com/';
+
+  @override
+  String get imageReferer => baseUrl;
+
+  @override
+  Map<String, String> get imageHeaders => const {
+    'Referer': 'https://example.com/',
+  };
+
+  @override
+  List<SourceCategory> get categories => const [];
+
+  @override
+  Future<List<SourceComicSummary>> search(String keyword) async => const [];
+
+  @override
+  Future<List<SourceComicSummary>> fetchCategory(
+    String categoryId, {
+    int page = 1,
+  }) async => const [];
+
+  @override
+  Future<List<SourceComicSummary>> fetchRecommendations() async => const [];
+
+  @override
+  Future<int?> measureLatency() async => null;
+
+  @override
+  Future<SourceComicDetail> getDetail(String comicId) async =>
+      const SourceComicDetail(id: 'unused', title: 'unused');
+
+  @override
+  Future<List<SourceImage>> getChapterImages(String chapterId) async => [
+    SourceImage(url: 'https://example.com/$chapterId/1.jpg'),
+  ];
+
+  @override
+  Future<Uint8List> fetchImageBytes(String url) async {
+    attempts++;
+    if (attempts <= 2) {
+      throw Exception('图片服务器临时错误');
+    }
+    return _fakeJpeg(attempts);
+  }
+}
+
+class _SkipFailedSource implements ComicSource {
+  bool badFails = true;
+  int badRequests = 0;
+  final Completer<void> holdStarted = Completer<void>();
+  final Completer<void> holdRelease = Completer<void>();
+
+  @override
+  String get id => 'fake_skip_failed';
+
+  @override
+  String get name => '跳过失败章节测试源';
+
+  @override
+  String get baseUrl => 'https://example.com/';
+
+  @override
+  String get imageReferer => baseUrl;
+
+  @override
+  Map<String, String> get imageHeaders => const {
+    'Referer': 'https://example.com/',
+  };
+
+  @override
+  List<SourceCategory> get categories => const [];
+
+  @override
+  Future<List<SourceComicSummary>> search(String keyword) async => const [];
+
+  @override
+  Future<List<SourceComicSummary>> fetchCategory(
+    String categoryId, {
+    int page = 1,
+  }) async => const [];
+
+  @override
+  Future<List<SourceComicSummary>> fetchRecommendations() async => const [];
+
+  @override
+  Future<int?> measureLatency() async => null;
+
+  @override
+  Future<SourceComicDetail> getDetail(String comicId) async =>
+      const SourceComicDetail(id: 'unused', title: 'unused');
+
+  @override
+  Future<List<SourceImage>> getChapterImages(String chapterId) async {
+    if (chapterId == 'bad') badRequests++;
+    return [SourceImage(url: 'https://example.com/$chapterId/1.jpg')];
+  }
+
+  @override
+  Future<Uint8List> fetchImageBytes(String url) async {
+    final chapterId = Uri.parse(url).pathSegments.first;
+    if (chapterId == 'bad' && badFails) {
+      throw Exception('章节 bad 下载失败');
+    }
+    if (chapterId == 'hold') {
+      if (!holdStarted.isCompleted) holdStarted.complete();
+      await holdRelease.future;
+    }
+    return _fakeJpeg(chapterId.hashCode);
+  }
+}
+
 class _ImageConcurrencySource implements ComicSource {
   int inFlight = 0;
   int maxInFlight = 0;
@@ -300,6 +478,8 @@ void main() {
         .setMockMethodCallHandler(pathChannel, (call) async => tempRoot.path);
     await AppConfig().setDownloadPath(null);
     await AppConfig().setDownloadThreads(2);
+    await AppConfig().setDownloadChapterConcurrency(2);
+    await AppConfig().setSkipFailedChapters(true);
     ComicManager().resetAfterDataClear();
     manager.resetForTest();
     manager.registerTestSource(source);
@@ -312,6 +492,8 @@ void main() {
     manager.resetForTest();
     await AppConfig().setDownloadPath(null);
     await AppConfig().setDownloadThreads(2);
+    await AppConfig().setDownloadChapterConcurrency(2);
+    await AppConfig().setSkipFailedChapters(true);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(pathChannel, null);
     try {
@@ -504,6 +686,173 @@ void main() {
     expect(task.completedChapters, 2);
     expect(task.failedChapterCount, 0);
     expect(activeSource.requestedChapters, ['bad', 'hold', 'bad']);
+  });
+
+  test('未检测到网络时自动暂停任务，恢复网络后可继续', () async {
+    final networkSource = _NetworkFailSource()..offline = false;
+    manager.registerTestSource(networkSource);
+    manager.debugNetworkAvailabilityProbe = () async => false;
+    const detail = SourceComicDetail(
+      id: 'comic-offline',
+      title: '离线自动暂停测试',
+      chapters: [
+        SourceChapter(id: 'ch1', title: '第1话', index: 1, imageCount: 1),
+      ],
+    );
+    final task = await manager.enqueue(
+      source: networkSource,
+      detail: detail,
+      chapters: detail.chapters,
+    );
+    await _waitFor(() => task.status == DownloadTaskStatus.paused);
+    expect(task.statusMessage, contains('未检测到网络'));
+    expect(task.chapters.single.done, isFalse);
+    expect(task.chapters.single.error, isNull);
+    expect(task.failedChapterCount, 0);
+
+    manager.debugNetworkAvailabilityProbe = () async => true;
+    await manager.resume(task.id);
+    await _waitFor(() => task.status == DownloadTaskStatus.completed);
+    expect(task.chapters.single.done, isTrue);
+    expect(task.error, isNull);
+  });
+
+  test('图片下载遇到网络异常时立即暂停，不标记章节失败', () async {
+    final networkSource = _NetworkFailSource();
+    manager.registerTestSource(networkSource);
+    const detail = SourceComicDetail(
+      id: 'comic-network-error',
+      title: '网络异常暂停测试',
+      chapters: [
+        SourceChapter(id: 'ch1', title: '第1话', index: 1, imageCount: 1),
+      ],
+    );
+    final task = await manager.enqueue(
+      source: networkSource,
+      detail: detail,
+      chapters: detail.chapters,
+    );
+    await _waitFor(() => task.status == DownloadTaskStatus.paused);
+    expect(task.statusMessage, contains('网络'));
+    expect(task.chapters.single.done, isFalse);
+    expect(task.chapters.single.error, isNull);
+    expect(task.failedChapterCount, 0);
+
+    networkSource.offline = false;
+    await manager.resume(task.id);
+    await _waitFor(() => task.status == DownloadTaskStatus.completed);
+    expect(task.chapters.single.done, isTrue);
+    expect(task.error, isNull);
+  });
+
+  test('图片失败会自动重试两遍后再判定失败或成功', () async {
+    final flaky = _FlakyImageSource();
+    manager.registerTestSource(flaky);
+    const detail = SourceComicDetail(
+      id: 'comic-flaky-image',
+      title: '失败图片自动重试测试',
+      chapters: [
+        SourceChapter(id: 'flaky', title: '第1话', index: 1, imageCount: 1),
+      ],
+    );
+    final task = await manager.enqueue(
+      source: flaky,
+      detail: detail,
+      chapters: detail.chapters,
+    );
+    await _waitFor(() => task.status == DownloadTaskStatus.completed);
+    expect(flaky.attempts, 3);
+    expect(task.chapters.single.done, isTrue);
+    expect(task.chapters.single.error, isNull);
+    expect(task.error, isNull);
+  });
+
+  test('一键重试会重置全部失败章节并重新下载', () async {
+    final perSource = _PerChapterRetrySource();
+    manager.registerTestSource(perSource);
+    const detail = SourceComicDetail(
+      id: 'comic-retry-all',
+      title: '一键重试测试',
+      chapters: [
+        SourceChapter(id: 'bad1', title: '失败一', index: 1, imageCount: 1),
+        SourceChapter(id: 'good', title: '正常', index: 2, imageCount: 1),
+        SourceChapter(id: 'bad2', title: '失败二', index: 3, imageCount: 1),
+      ],
+    );
+    final task = await manager.enqueue(
+      source: perSource,
+      detail: detail,
+      chapters: detail.chapters,
+    );
+    await _waitFor(() => task.status == DownloadTaskStatus.completed);
+    expect(task.failedChapterCount, 2);
+    expect(manager.retryableChapterCount, 2);
+
+    perSource.failing.clear();
+    final resetCount = await manager.retryAllFailed();
+    expect(resetCount, 2);
+    await _waitFor(
+      () =>
+          task.status == DownloadTaskStatus.completed &&
+          task.chapters.every((c) => c.done) &&
+          task.error == null,
+    );
+    expect(task.completedChapters, 3);
+    expect(task.failedChapterCount, 0);
+    expect(manager.retryableChapterCount, 0);
+    final cm = ComicManager();
+    await cm.loadComics(forceRefresh: true);
+    final book = cm.comics.singleWhere((c) => c.name == '一键重试测试');
+    expect(book.chapters, hasLength(3));
+  });
+
+  test('继续下载时跳过失败章节并下载剩余新章节，之后仍可手动重试', () async {
+    await AppConfig().setDownloadChapterConcurrency(1);
+    final skipSource = _SkipFailedSource();
+    manager.registerTestSource(skipSource);
+    const detail = SourceComicDetail(
+      id: 'comic-skip-failed',
+      title: '跳过失败章节测试',
+      chapters: [
+        SourceChapter(id: 'bad', title: '失败章节', index: 1, imageCount: 1),
+        SourceChapter(id: 'hold', title: '新章节', index: 2, imageCount: 1),
+      ],
+    );
+    final task = await manager.enqueue(
+      source: skipSource,
+      detail: detail,
+      chapters: detail.chapters,
+    );
+    await skipSource.holdStarted.future.timeout(const Duration(seconds: 5));
+    final bad = task.chapters.firstWhere((c) => c.id == 'bad');
+    final hold = task.chapters.firstWhere((c) => c.id == 'hold');
+    await _waitFor(() => !bad.downloading && bad.error != null);
+    expect(skipSource.badRequests, 1);
+    await manager.pause(task.id);
+    skipSource.holdRelease.complete();
+    await _waitFor(
+      () =>
+          task.status == DownloadTaskStatus.paused &&
+          task.chapters.every((c) => !c.downloading),
+    );
+    expect(hold.done, isFalse);
+
+    await manager.resume(task.id);
+    await _waitFor(() => task.status == DownloadTaskStatus.completed);
+    expect(hold.done, isTrue);
+    expect(bad.done, isFalse);
+    expect(bad.error, isNotEmpty);
+    expect(skipSource.badRequests, 1, reason: '开启跳过失败章节后继续下载不应自动重试失败章节');
+    expect(task.failedChapterCount, 1);
+
+    skipSource.badFails = false;
+    expect(await manager.retryChapter(task.id, 'bad'), isTrue);
+    await _waitFor(
+      () => task.status == DownloadTaskStatus.completed && task.error == null,
+    );
+    expect(bad.done, isTrue);
+    expect(skipSource.badRequests, 2);
+    expect(task.failedChapterCount, 0);
   });
 
   test('章节内图片下载按线程数并行执行（4 线程）', () async {

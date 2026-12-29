@@ -170,7 +170,7 @@ class _PreferencesPageState extends State<PreferencesPage> {
                     icon: Icons.download_for_offline_outlined,
                     title: '下载设置',
                     subtitle:
-                        '多线程下载 · 当前 ${AppConfig().downloadThreads} 线程（每任务并行 2 章，最多 4 线程）',
+                        '多线程下载 · 当前 ${AppConfig().downloadThreads} 线程 / 每本并行 ${AppConfig().downloadChapterConcurrency} 章（均最多 4）',
                     onTap: () async {
                       await Navigator.push(
                         context,

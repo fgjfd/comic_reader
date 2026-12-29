@@ -134,9 +134,12 @@ class DownloadTask {
   int currentChapterTotal;
   int currentChapterDone;
 
-  /// 实时速度/预计剩余时间（不持久化）
+  /// 实时速度（用于内部统计）/ 总体估算剩余时间（秒）
   double speedBytesPerSec;
   int? etaSeconds;
+
+  /// 任务累计处于下载状态的时间（毫秒），用于按整体进度估算剩余时间
+  int activeDownloadMs;
 
   String statusMessage;
   String? error;
@@ -165,6 +168,7 @@ class DownloadTask {
     this.currentChapterDone = 0,
     this.speedBytesPerSec = 0,
     this.etaSeconds,
+    this.activeDownloadMs = 0,
     this.statusMessage = '等待下载',
     this.error,
   });
@@ -192,6 +196,16 @@ class DownloadTask {
   }).length;
 
   bool get hasFailedChapters => failedChapterCount > 0;
+
+  /// 仍需要下载的章节数（开启“跳过失败章节”时排除已跳过等待重试的失败章节）。
+  int get remainingChaptersToDownload {
+    final skipFailed = AppConfig().skipFailedChapters;
+    return chapters.where((c) {
+      if (c.done) return false;
+      if (skipFailed && (c.error?.trim().isNotEmpty ?? false)) return false;
+      return true;
+    }).length;
+  }
 
   /// 是否显示在「下载失败」列表或提供重试失败章节入口
   bool get isFailedOrIncomplete =>
@@ -234,6 +248,7 @@ class DownloadTask {
     'downloadedImages': downloadedImages,
     'plannedImages': plannedImages,
     'downloadedBytes': downloadedBytes,
+    'activeDownloadMs': activeDownloadMs,
     'createdAt': createdAt.toIso8601String(),
     'updatedAt': updatedAt.toIso8601String(),
     'statusMessage': statusMessage,
@@ -286,6 +301,7 @@ class DownloadTask {
       downloadedImages: (json['downloadedImages'] as num?)?.toInt() ?? 0,
       plannedImages: (json['plannedImages'] as num?)?.toInt() ?? 0,
       downloadedBytes: (json['downloadedBytes'] as num?)?.toInt() ?? 0,
+      activeDownloadMs: (json['activeDownloadMs'] as num?)?.toInt() ?? 0,
       statusMessage: json['statusMessage']?.toString() ?? '等待下载',
       error: json['error']?.toString(),
     );
@@ -296,6 +312,10 @@ class _ChapterRetryDirective {
   final Set<String> chapterIds = <String>{};
   bool targetOnly = false;
   bool resumePaused = false;
+}
+
+class _NetworkPauseException implements Exception {
+  const _NetworkPauseException();
 }
 
 /// 全局后台下载管理器
@@ -309,6 +329,30 @@ class DownloadManager extends ChangeNotifier {
 
   /// 同时下载的任务数上限；超出的任务按加入顺序排队。
   static const int maxConcurrentTasks = 3;
+
+  /// 当前没有可重试的失败/异常章节时返回 0。
+  int get retryableChapterCount {
+    var count = 0;
+    for (final task in _tasks) {
+      final doneStatus =
+          task.status == DownloadTaskStatus.completed ||
+          task.status == DownloadTaskStatus.failed;
+      for (final chapter in task.chapters) {
+        if (chapter.downloading) continue;
+        if (chapter.incomplete ||
+            (chapter.error?.trim().isNotEmpty ?? false) ||
+            (!chapter.done && doneStatus)) {
+          count++;
+        }
+      }
+    }
+    return count;
+  }
+
+  /// 是否有失败任务需要整体重试（例如站点脚本/写入书架等非章节级失败）。
+  bool get hasRetryableTask =>
+      retryableChapterCount > 0 ||
+      _tasks.any((task) => task.status == DownloadTaskStatus.failed);
 
   /// 新书首批入库所需的成功章节数（不足时下载完整任务后入库）。
   static const int firstBatchChapters = 10;
@@ -327,6 +371,13 @@ class DownloadManager extends ChangeNotifier {
   final Set<String> _persistedDone = {};
   final Map<String, _ChapterRetryDirective> _retryDirectives = {};
   final Map<String, List<({DateTime t, int bytes})>> _speedSamples = {};
+
+  /// 测试用：覆盖网络可用性检测（返回是否联网）
+  @visibleForTesting
+  Future<bool> Function()? debugNetworkAvailabilityProbe;
+
+  int _lastNetworkCheckMs = 0;
+  bool _lastNetworkCheckOk = true;
   final Map<String, ComicSource> _testSources = {};
   Future<void> _saveChain = Future<void>.value();
   Future<void> _libraryChain = Future<void>.value();
@@ -338,7 +389,6 @@ class DownloadManager extends ChangeNotifier {
   Timer? _ticker;
   Timer? _comicSaveTimer;
   File? _taskFile;
-  Directory? _comicsDir;
 
   /// 书架下载内容变更计数（首页监听后刷新书架）
   int get libraryRevision => _libraryRevision;
@@ -397,7 +447,7 @@ class DownloadManager extends ChangeNotifier {
     _initialized = true;
     try {
       final docs = await StoragePaths.appRoot();
-      _comicsDir = await StoragePaths.downloadDir();
+      await StoragePaths.downloadDir();
       _taskFile = File(p.join(docs.path, StoragePaths.tasksFileName));
       await _load();
     } catch (e) {
@@ -407,6 +457,7 @@ class DownloadManager extends ChangeNotifier {
       var changed = false;
       for (final task in _tasks) {
         if (task.status == DownloadTaskStatus.downloading) {
+          task.activeDownloadMs += 500;
           _updateMetrics(task);
           changed = true;
         }
@@ -422,7 +473,7 @@ class DownloadManager extends ChangeNotifier {
 
   /// 设置中修改下载位置后刷新后续新任务使用的目录（已有任务保持各自原目录）。
   Future<void> refreshDownloadDirectory() async {
-    _comicsDir = await StoragePaths.downloadDir();
+    await StoragePaths.downloadDir();
     notifyListeners();
   }
 
@@ -493,7 +544,6 @@ class DownloadManager extends ChangeNotifier {
       debugPrint('加载书架列表失败，继续创建下载: $e');
     }
     final comicsDir = await StoragePaths.downloadDir();
-    _comicsDir = comicsDir;
     if (!await comicsDir.exists()) await comicsDir.create(recursive: true);
 
     Comic? existingTarget;
@@ -733,6 +783,7 @@ class DownloadManager extends ChangeNotifier {
     final task = taskById(taskId);
     if (task == null) return;
     _suppressPersistence = false;
+    _lastNetworkCheckMs = 0;
     if (task.status == DownloadTaskStatus.downloading ||
         task.status == DownloadTaskStatus.queued) {
       return;
@@ -741,17 +792,27 @@ class DownloadManager extends ChangeNotifier {
     if (retryingCompleted) {
       // 已完成但存在异常章节：只重试失败章节与图片缺失章节。
       if (!task.hasFailedChapters) return;
+      final targetIds = <String>[];
       for (final chapter in task.chapters) {
-        if (chapter.done && chapter.incomplete) {
+        if (chapter.done &&
+            (chapter.incomplete ||
+                (chapter.error?.trim().isNotEmpty ?? false))) {
           chapter.done = false;
           chapter.incomplete = false;
           // 已入库章节重新下载时先写临时目录，成功后原子替换，避免破坏旧内容。
           chapter.replaceExisting = true;
         }
+        if (!chapter.done) targetIds.add(chapter.id);
       }
+      final directive =
+          _retryDirectives[task.id] ?? _ChapterRetryDirective();
+      directive.targetOnly = true;
+      directive.resumePaused = false;
+      directive.chapterIds.addAll(targetIds);
+      _retryDirectives[task.id] = directive;
     }
     if (_cancelRequested.contains(taskId)) return;
-    _retryDirectives.remove(taskId);
+    if (!retryingCompleted) _retryDirectives.remove(taskId);
     task.status = DownloadTaskStatus.queued;
     task.error = null;
     task.statusMessage = retryingCompleted ? '等待重试失败章节' : '等待下载';
@@ -830,6 +891,165 @@ class DownloadManager extends ChangeNotifier {
     unawaited(_pump());
     _syncBackgroundDownloadService(force: true);
     return true;
+  }
+
+  /// 一键重试：重置全部失败/图片缺失章节，并重新排队所有需要重试的任务。
+  /// 返回本次重置/发起重试的章节或任务数量；没有可重试内容返回 0。
+  Future<int> retryAllFailed() async {
+    _suppressPersistence = false;
+    var retried = 0;
+    var changed = false;
+    for (final task in _tasks) {
+      final bool active =
+          task.status == DownloadTaskStatus.downloading ||
+          task.status == DownloadTaskStatus.queued;
+      final bool wasCompleted = task.status == DownloadTaskStatus.completed;
+      final bool wasFailed = task.status == DownloadTaskStatus.failed;
+      final bool wasPaused = task.status == DownloadTaskStatus.paused;
+      final List<DownloadChapterTask> targets = [];
+      for (final chapter in task.chapters) {
+        if (chapter.downloading) continue;
+        final bool needsRetry =
+            chapter.incomplete ||
+            (chapter.error?.trim().isNotEmpty ?? false) ||
+            (!chapter.done && (wasCompleted || wasFailed));
+        if (!needsRetry) continue;
+        targets.add(chapter);
+      }
+      if (targets.isNotEmpty) {
+        for (final chapter in targets) {
+          final bool wasDone = chapter.done;
+          chapter.done = false;
+          chapter.incomplete = false;
+          chapter.error = null;
+          chapter.downloadedImages = 0;
+          if (wasDone) chapter.replaceExisting = true;
+          retried++;
+          changed = true;
+        }
+      }
+
+      if (active) {
+        if (targets.isNotEmpty) {
+          final directive =
+              _retryDirectives[task.id] ?? _ChapterRetryDirective();
+          directive.chapterIds.addAll(targets.map((c) => c.id));
+          _retryDirectives[task.id] = directive;
+          task.updatedAt = DateTime.now();
+          if (task.status == DownloadTaskStatus.queued) unawaited(_pump());
+        }
+        continue;
+      }
+
+      if (wasCompleted || wasFailed || wasPaused) {
+        // 已暂停任务只有确实存在失败章节时才自动重试；
+        // 失败任务即使没有章节级目标（如站点/入库失败）也重新入队。
+        if (targets.isEmpty && !wasFailed) continue;
+        final directive =
+            _retryDirectives[task.id] ?? _ChapterRetryDirective();
+        directive.targetOnly = true;
+        directive.resumePaused = wasPaused;
+        directive.chapterIds.addAll(targets.map((c) => c.id));
+        _retryDirectives[task.id] = directive;
+        task.status = DownloadTaskStatus.queued;
+        task.error = null;
+        task.statusMessage = targets.isEmpty ? '等待重试任务' : '等待一键重试';
+        task.currentChapterTotal = 0;
+        task.currentChapterDone = 0;
+        task.speedBytesPerSec = 0;
+        task.etaSeconds = null;
+        task.updatedAt = DateTime.now();
+        if (targets.isEmpty) retried++;
+        changed = true;
+      }
+    }
+    if (!changed) return 0;
+    await _save(force: true);
+    notifyListeners();
+    unawaited(_pump());
+    _syncBackgroundDownloadService(force: true);
+    return retried;
+  }
+
+  bool _isNetworkFailure(Object error) {
+    if (error is SocketException ||
+        error is TimeoutException ||
+        error is HttpException ||
+        error is HandshakeException ||
+        error is TlsException) {
+      return true;
+    }
+    final text = error.toString().toLowerCase();
+    const markers = [
+      'socketexception',
+      'failed host lookup',
+      'network is unreachable',
+      'no route to host',
+      'connection refused',
+      'connection reset',
+      'connection closed',
+      'connection timed out',
+      'connection error',
+      'timeoutexception',
+      'handshakeexception',
+      'tlsexception',
+      '网络不可用',
+      '网络请求超时',
+      '网络请求失败',
+      '网络连接',
+      '请求超时',
+      'http 502',
+      'http 503',
+      'http 504',
+      'http 429',
+    ];
+    return markers.any(text.contains);
+  }
+
+  Future<bool> _hasNetworkConnectionForTask(DownloadTask task) async {
+    final probe = debugNetworkAvailabilityProbe;
+    if (probe != null) return probe();
+    // 单元测试里注入的假源不依赖真实网络；没有覆盖探针时视为可用，
+    // 避免测试环境无网卡时误暂停。
+    if (_testSources.containsKey(task.sourceId)) return true;
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastNetworkCheckMs < 5000) return _lastNetworkCheckOk;
+    var ok = false;
+    try {
+      final interfaces = await NetworkInterface.list(
+        includeLoopback: false,
+        type: InternetAddressType.any,
+      );
+      if (interfaces.isNotEmpty) {
+        // 有网卡不代表真的联网（如无信号的 Wi-Fi / 移动网络），
+        // 再做一次轻量 DNS 解析确认能访问外网。
+        final addresses = await InternetAddress.lookup(
+          'www.baidu.com',
+        ).timeout(const Duration(seconds: 2));
+        ok = addresses.isNotEmpty;
+      }
+    } catch (_) {
+      ok = false;
+    }
+    _lastNetworkCheckMs = now;
+    _lastNetworkCheckOk = ok;
+    return ok;
+  }
+
+  void _pauseTaskForNetwork(DownloadTask task, {bool offline = false}) {
+    _lastNetworkCheckMs = 0;
+    task.status = DownloadTaskStatus.paused;
+    task.error = null;
+    task.statusMessage = offline ? '未检测到网络，已暂停下载' : '网络连接异常，已暂停下载';
+    task.speedBytesPerSec = 0;
+    task.etaSeconds = null;
+    task.currentChapterTotal = 0;
+    task.currentChapterDone = 0;
+    task.updatedAt = DateTime.now();
+    for (final chapter in task.chapters) {
+      chapter.downloading = false;
+    }
   }
 
   int? _takePendingRetryIndex(DownloadTask task) {
@@ -1281,9 +1501,6 @@ class DownloadManager extends ChangeNotifier {
     }
   }
 
-  /// 同一任务同时下载的章节数（章节内部仍按「下载线程数」并行下载图片）。
-  static const int _maxConcurrentChaptersPerTask = 2;
-
   Future<void> _processTask(DownloadTask task) async {
     task.status = DownloadTaskStatus.downloading;
     task.error = null;
@@ -1295,6 +1512,14 @@ class DownloadManager extends ChangeNotifier {
       chapter.downloading = false;
     }
     notifyListeners();
+
+    if (!await _hasNetworkConnectionForTask(task)) {
+      _pauseTaskForNetwork(task, offline: true);
+      await _save(force: true);
+      notifyListeners();
+      _syncBackgroundDownloadService(force: true);
+      return;
+    }
 
     final source = _sourceById(task.sourceId);
     if (source == null) {
@@ -1342,8 +1567,13 @@ class DownloadManager extends ChangeNotifier {
         return pendingRetry;
       }
       if (targetOnly) return null;
+      final skipFailed = AppConfig().skipFailedChapters;
       while (cursor < task.chapters.length &&
-          (task.chapters[cursor].done || attempted.contains(cursor))) {
+          (task.chapters[cursor].done ||
+              attempted.contains(cursor) ||
+              (skipFailed &&
+                  !task.chapters[cursor].done &&
+                  (task.chapters[cursor].error?.trim().isNotEmpty ?? false)))) {
         cursor++;
       }
       if (cursor >= task.chapters.length) return null;
@@ -1352,9 +1582,13 @@ class DownloadManager extends ChangeNotifier {
       return index;
     }
 
+    final chapterConcurrency = AppConfig().downloadChapterConcurrency.clamp(
+      1,
+      4,
+    );
     final workerCount = math.max(
       1,
-      math.min(_maxConcurrentChaptersPerTask, task.chapters.length),
+      math.min(chapterConcurrency, task.chapters.length),
     );
     Future<void> chapterWorker() async {
       while (_canContinue(task)) {
@@ -1443,6 +1677,7 @@ class DownloadManager extends ChangeNotifier {
         ? '同时下载 $activeCount 个章节'
         : fallback;
     task.updatedAt = DateTime.now();
+    _updateOverallEta(task);
   }
 
   Future<void> _processOneChapter(
@@ -1457,10 +1692,27 @@ class DownloadManager extends ChangeNotifier {
     _refreshActiveStatus(task, fallback: '正在获取章节：${chapter.title}');
     notifyListeners();
 
+    if (!await _hasNetworkConnectionForTask(task)) {
+      _pauseTaskForNetwork(task, offline: true);
+      await _save(force: true);
+      notifyListeners();
+      _syncBackgroundDownloadService(force: true);
+      return;
+    }
+
     List<SourceImage> images;
     try {
       images = await source.getChapterImages(chapter.id);
     } catch (e) {
+      if (_isNetworkFailure(e)) {
+        chapter.downloading = false;
+        chapter.error = null;
+        _pauseTaskForNetwork(task);
+        await _save(force: true);
+        notifyListeners();
+        _syncBackgroundDownloadService(force: true);
+        return;
+      }
       chapter.done = false;
       chapter.incomplete = false;
       chapter.downloading = false;
@@ -1506,14 +1758,26 @@ class DownloadManager extends ChangeNotifier {
     _refreshActiveStatus(task, fallback: '正在下载：${chapter.title}');
     notifyListeners();
 
-    final results = await _downloadChapterImages(
-      task: task,
-      chapter: chapter,
-      source: source,
-      images: images,
-      chapterDir: chapterDir,
-      existing: existing,
-    );
+    List<File?> results;
+    try {
+      results = await _downloadChapterImages(
+        task: task,
+        chapter: chapter,
+        source: source,
+        images: images,
+        chapterDir: chapterDir,
+        existing: existing,
+      );
+    } on _NetworkPauseException {
+      chapter.downloading = false;
+      chapter.downloadedImages = _scanChapterDir(chapterDir).length;
+      chapter.error = null;
+      _pauseTaskForNetwork(task);
+      await _save(force: true);
+      notifyListeners();
+      _syncBackgroundDownloadService(force: true);
+      return;
+    }
     chapter.downloading = false;
     if (task.status == DownloadTaskStatus.paused ||
         task.status == DownloadTaskStatus.failed ||
@@ -1636,11 +1900,13 @@ class DownloadManager extends ChangeNotifier {
     _persistedDone.clear();
     _retryDirectives.clear();
     _testSources.clear();
+    debugNetworkAvailabilityProbe = null;
+    _lastNetworkCheckMs = 0;
+    _lastNetworkCheckOk = true;
     _initialized = false;
     _suppressPersistence = false;
     _pumping = false;
     _taskFile = null;
-    _comicsDir = null;
     _saveChain = Future<void>.value();
     _libraryChain = Future<void>.value();
   }
@@ -1654,6 +1920,7 @@ class DownloadManager extends ChangeNotifier {
     required Map<int, File> existing,
   }) async {
     final maxConcurrency = AppConfig().downloadThreads.clamp(1, 4);
+    // 首次下载 + 自动重试 2 遍
     const maxAttempts = 3;
     final results = List<File?>.filled(images.length, null);
     var nextIndex = 0;
@@ -1693,6 +1960,11 @@ class DownloadManager extends ChangeNotifier {
             notifyListeners();
             break;
           } catch (e) {
+            if (_isNetworkFailure(e)) {
+              // 网络连接异常：立即暂停任务，不把章节标成失败，也不继续消耗重试次数。
+              _pauseTaskForNetwork(task);
+              throw const _NetworkPauseException();
+            }
             if (attempt >= maxAttempts - 1) {
               debugPrint('图片下载失败 (${img.url}): $e');
             } else {
@@ -1798,29 +2070,52 @@ class DownloadManager extends ChangeNotifier {
       }
     }
     task.speedBytesPerSec = speed;
-    if (speed > 0) {
-      final remainingImages = math.max(
-        0,
-        task.plannedImages - task.downloadedImages,
-      );
-      final avgBytes = task.downloadedImages > 0
-          ? task.downloadedBytes / task.downloadedImages
-          : 0.0;
-      if (remainingImages == 0 && task.plannedImages > 0) {
-        task.etaSeconds = 0;
-      } else if (remainingImages > 0 && avgBytes > 0) {
-        task.etaSeconds = math.max(
-          1,
-          ((remainingImages * avgBytes) / speed).round(),
-        );
-      } else {
-        task.etaSeconds = null;
-      }
-    } else if (task.isCompleted) {
+    _updateOverallEta(task);
+  }
+
+  /// 按整体章节进度估算剩余时间，而不是使用瞬时速度。
+  ///
+  /// 将已完成章节计为 1，正在下载的章节按 图片进度 计入，
+  /// 用任务累计下载时长计算整体平均速度；公式天然包含当前并发章节数
+  /// 与每章图片线程数带来的实际吞吐，并排除已跳过的失败章节。
+  void _updateOverallEta(DownloadTask task) {
+    if (task.status == DownloadTaskStatus.completed) {
       task.etaSeconds = 0;
-    } else {
-      task.etaSeconds = null;
+      return;
     }
+    if (task.chapters.isEmpty || task.activeDownloadMs <= 0) {
+      task.etaSeconds = null;
+      return;
+    }
+    final skipFailed = AppConfig().skipFailedChapters;
+    var doneEquivalent = 0.0;
+    var remainingEquivalent = 0.0;
+    for (final chapter in task.chapters) {
+      if (chapter.done) {
+        doneEquivalent += 1;
+        continue;
+      }
+      if (skipFailed && (chapter.error?.trim().isNotEmpty ?? false)) {
+        continue;
+      }
+      final double progress = chapter.imageCount > 0
+          ? (chapter.downloadedImages / chapter.imageCount).clamp(0.0, 1.0)
+          : 0.0;
+      doneEquivalent += progress;
+      remainingEquivalent += 1.0 - progress;
+    }
+    if (remainingEquivalent <= 0) {
+      task.etaSeconds = 0;
+      return;
+    }
+    if (doneEquivalent <= 0) {
+      task.etaSeconds = null;
+      return;
+    }
+    final seconds =
+        (task.activeDownloadMs / 1000.0) *
+        (remainingEquivalent / doneEquivalent);
+    task.etaSeconds = seconds.ceil().clamp(1, 8640000);
   }
 
   static String _sanitizeComicName(String raw) {

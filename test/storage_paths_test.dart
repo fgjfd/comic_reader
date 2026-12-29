@@ -120,21 +120,31 @@ void main() {
     }
   });
 
-  test('下载线程数上限为 4，阅读方式可持久化并恢复默认', () async {
+  test('下载线程/并发章节上限为 4，阅读方式可持久化并恢复默认', () async {
     final config = AppConfig();
     await config.setDownloadThreads(8);
     expect(config.downloadThreads, 4);
     await config.setDownloadThreads(3);
     expect(config.downloadThreads, 3);
+    await config.setDownloadChapterConcurrency(9);
+    expect(config.downloadChapterConcurrency, 4);
+    await config.setDownloadChapterConcurrency(3);
+    expect(config.downloadChapterConcurrency, 3);
+    await config.setSkipFailedChapters(false);
+    expect(config.skipFailedChapters, isFalse);
     await config.setComicReadingMode(2);
     expect(config.comicReadingMode, 2);
 
     await config.load();
     expect(config.downloadThreads, 3);
+    expect(config.downloadChapterConcurrency, 3);
+    expect(config.skipFailedChapters, isFalse);
     expect(config.comicReadingMode, 2);
 
     config.resetToDefaultsInMemory();
     expect(config.downloadThreads, 2);
+    expect(config.downloadChapterConcurrency, 2);
+    expect(config.skipFailedChapters, isTrue);
     expect(config.comicReadingMode, 0);
   });
 

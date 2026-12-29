@@ -52,6 +52,20 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _retryAllFailed() async {
+    final count = await _manager.retryAllFailed();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            count > 0 ? '已重置并重试 $count 个失败章节' : '没有需要重试的失败章节',
+          ),
+        ),
+      );
+  }
+
   Future<void> _openComic(DownloadTask task) async {
     final manager = ComicManager();
     try {
@@ -81,10 +95,17 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
   Widget build(BuildContext context) {
     final c = _themeController.colors;
     final tasks = _manager.tasks;
-    final failedTasks = tasks.where((t) => t.isFailedOrIncomplete).toList();
+    final failedTasks = tasks
+        .where((t) => t.isFailedOrIncomplete || t.failedChapterCount > 0)
+        .toList();
     if (_failedOnly && failedTasks.isEmpty) _failedOnly = false;
     final visibleTasks = _failedOnly ? failedTasks : tasks;
     final completed = tasks.where((t) => t.isCompleted).length;
+    final retryableCount = _manager.retryableChapterCount;
+    final showRetryArea =
+        failedTasks.isNotEmpty ||
+        _manager.hasRetryableTask ||
+        retryableCount > 0;
     return Scaffold(
       backgroundColor: c.scaffoldBackground,
       appBar: AppBar(
@@ -93,6 +114,12 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
         foregroundColor: c.appBarForeground,
         elevation: 0,
         actions: [
+          if (_manager.hasRetryableTask)
+            IconButton(
+              tooltip: '一键重试全部失败章节',
+              onPressed: _retryAllFailed,
+              icon: Icon(Icons.restart_alt_rounded, color: c.appBarForeground),
+            ),
           IconButton(
             tooltip: '下载设置',
             onPressed: _openDownloadSettings,
@@ -118,8 +145,13 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
       body: Column(
         children: [
           _buildThreadsBar(c),
-          if (failedTasks.isNotEmpty)
-            _buildFailedFilterBar(c, tasks.length, failedTasks.length),
+          if (showRetryArea)
+            _buildFailedFilterBar(
+              c,
+              tasks.length,
+              failedTasks.length,
+              retryableCount,
+            ),
           Expanded(
             child: visibleTasks.isEmpty
                 ? _buildEmpty(c, failedOnly: _failedOnly)
@@ -137,6 +169,7 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
 
   Widget _buildThreadsBar(AppColorScheme c) {
     final threads = AppConfig().downloadThreads;
+    final chapters = AppConfig().downloadChapterConcurrency;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
       child: Pressable(
@@ -180,7 +213,7 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
                     ),
                     const SizedBox(height: 1),
                     Text(
-                      '当前 $threads 线程${threads == 2 ? '（默认）' : ''} · 每任务最多并行 2 章 · 可同时下载 ${DownloadManager.maxConcurrentTasks} 个任务',
+                      '当前 $threads 线程 · 每本同时 $chapters 章 · 可同时下载 ${DownloadManager.maxConcurrentTasks} 个任务',
                       style: TextStyle(fontSize: 12, color: c.secondaryText),
                     ),
                   ],
@@ -198,30 +231,56 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
     AppColorScheme c,
     int totalCount,
     int failedCount,
+    int retryableCount,
   ) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-      child: Row(
+      child: Column(
         children: [
-          Expanded(
-            child: _buildFilterTab(
-              c,
-              label: '全部任务',
-              count: totalCount,
-              selected: !_failedOnly,
-              onTap: () => setState(() => _failedOnly = false),
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: _buildFilterTab(
+                  c,
+                  label: '全部任务',
+                  count: totalCount,
+                  selected: !_failedOnly,
+                  onTap: () => setState(() => _failedOnly = false),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _buildFilterTab(
+                  c,
+                  label: '下载失败/异常',
+                  count: failedCount,
+                  selected: _failedOnly,
+                  onTap: () => setState(() => _failedOnly = true),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _buildFilterTab(
-              c,
-              label: '下载失败/异常',
-              count: failedCount,
-              selected: _failedOnly,
-              onTap: () => setState(() => _failedOnly = true),
+          if (retryableCount > 0) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _retryAllFailed,
+                icon: const Icon(Icons.restart_alt_rounded, size: 18),
+                label: Text('一键重试全部失败章节（$retryableCount）'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: c.accent,
+                  side: BorderSide(
+                    color: c.accent.withValues(alpha: 0.55),
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                ),
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -314,7 +373,7 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
             Text(
               failedOnly
                   ? '所有下载任务都已完成。'
-                  : '在漫画详情页下载公开章节后，任务会在后台继续运行。\n每任务默认并行 2 个章节、每章按线程数并行下载图片，可同时下载 ${DownloadManager.maxConcurrentTasks} 个任务；\n退出应用后自动暂停，下次进入可继续下载。',
+                  : '在漫画详情页下载公开章节后，任务会在后台继续运行。\n每本可设置同时下载 1~4 个章节，章节内再按线程数并行下载图片；\n可同时下载 ${DownloadManager.maxConcurrentTasks} 个任务，退出应用后下次进入可继续下载。',
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 13,
@@ -341,12 +400,25 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
         task.status == DownloadTaskStatus.completed &&
         (task.error?.isNotEmpty ?? false);
     final failedChapters = task.failedChapterCount;
+    final doneChapters = task.completedChapters;
+    final totalChapters = task.totalChapters;
+    final notDownloadedChapters = totalChapters > doneChapters
+        ? totalChapters - doneChapters
+        : 0;
+    final downloadingChapters = task.chapters
+        .where((chapter) => chapter.downloading)
+        .length;
+    final remainingChapters = task.remainingChaptersToDownload;
     final canRetryFailed =
         task.status == DownloadTaskStatus.completed && task.hasFailedChapters;
     final statusText = switch (task.status) {
       DownloadTaskStatus.downloading => task.statusMessage,
       DownloadTaskStatus.paused =>
-        task.statusMessage == '正在取消…' ? '正在取消…' : '已暂停',
+        task.statusMessage == '正在取消…'
+            ? '正在取消…'
+            : (task.statusMessage.contains('网络')
+                  ? task.statusMessage
+                  : '已暂停'),
       DownloadTaskStatus.completed => completedHasWarning
           ? (failedChapters > 0
                 ? '已完成（$failedChapters 章失败/异常）· 已加入书架'
@@ -521,13 +593,15 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
             Text(
               task.status == DownloadTaskStatus.queued
                   ? '排队中，等待空闲下载位后自动开始'
-                  : '${DownloadFormat.speed(task.speedBytesPerSec)} · 剩余 ${DownloadFormat.eta(task.etaSeconds)}',
+                  : '共剩余 $remainingChapters 章 · 预计还需 ${_etaLabel(task.etaSeconds)}',
               style: TextStyle(fontSize: 12, color: c.secondaryText),
             ),
           ],
           const SizedBox(height: 6),
           Text(
-            '已下载 ${task.downloadedImages}/${task.plannedImages > 0 ? task.plannedImages : '?'} 张 · ${DownloadFormat.bytes(task.downloadedBytes)}'
+            '已下载 $doneChapters 章 · 未下载 $notDownloadedChapters 章'
+            '${downloadingChapters > 0 ? '（正在下载 $downloadingChapters 章）' : ''}'
+            ' · ${DownloadFormat.bytes(task.downloadedBytes)}'
             '${task.skippedLockedChapters > 0 ? ' · 跳过锁定 ${task.skippedLockedChapters} 章' : ''}',
             style: TextStyle(fontSize: 11.5, color: c.secondaryText),
           ),
@@ -680,6 +754,12 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
         ],
       ),
     );
+  }
+
+  String _etaLabel(int? seconds) {
+    if (seconds == null) return '正在估算…';
+    if (seconds <= 0) return '即将完成';
+    return DownloadFormat.eta(seconds);
   }
 
   Widget _buildChapterList(AppColorScheme c, DownloadTask task) {

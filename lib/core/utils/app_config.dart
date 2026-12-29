@@ -74,6 +74,22 @@ class AppConfig {
     await saveNow();
   }
 
+  /// 单本漫画同时下载的章节数（1~4，默认 2）
+  int _downloadChapterConcurrency = 2;
+  int get downloadChapterConcurrency => _downloadChapterConcurrency;
+  Future<void> setDownloadChapterConcurrency(int value) async {
+    _downloadChapterConcurrency = value.clamp(1, 4);
+    await saveNow();
+  }
+
+  /// 跳过失败章节继续下载新章节（默认开启）；仍可手动单章重试或一键重试
+  bool _skipFailedChapters = true;
+  bool get skipFailedChapters => _skipFailedChapters;
+  Future<void> setSkipFailedChapters(bool value) async {
+    _skipFailedChapters = value;
+    await saveNow();
+  }
+
   /// 自定义漫画下载目录；为空表示使用默认的 `<应用数据目录>/comics`
   String? _downloadPath;
   String? get downloadPath => _downloadPath;
@@ -93,6 +109,8 @@ class AppConfig {
     _vibrationStyle = AppVibrationStyle.system;
     _vibrationStrength = 3;
     _downloadThreads = 2;
+    _downloadChapterConcurrency = 2;
+    _skipFailedChapters = true;
     _downloadPath = null;
     _epubFontSize = 17.0;
     _epubLineHeight = 1.6;
@@ -440,6 +458,15 @@ class AppConfig {
           1,
           4,
         );
+        _downloadChapterConcurrency = _readIntInRange(
+          json['downloadChapterConcurrency'],
+          2,
+          1,
+          4,
+        );
+        _skipFailedChapters = json['skipFailedChapters'] is bool
+            ? json['skipFailedChapters'] as bool
+            : true;
         final rawDownloadPath = json['downloadPath']?.toString().trim() ?? '';
         _downloadPath = rawDownloadPath.isEmpty ? null : rawDownloadPath;
         _epubFontSize = (json['epubFontSize'] as num?)?.toDouble() ?? 17.0;
@@ -703,6 +730,8 @@ class AppConfig {
         'vibrationStyle': _vibrationStyle.name,
         'vibrationStrength': _vibrationStrength,
         'downloadThreads': _downloadThreads,
+        'downloadChapterConcurrency': _downloadChapterConcurrency,
+        'skipFailedChapters': _skipFailedChapters,
         if (_downloadPath != null) 'downloadPath': _downloadPath,
         'epubFontSize': _epubFontSize,
         'epubLineHeight': _epubLineHeight,
