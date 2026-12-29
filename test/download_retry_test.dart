@@ -215,6 +215,65 @@ class _ActiveRetrySource implements ComicSource {
   }
 }
 
+class _ImageConcurrencySource implements ComicSource {
+  int inFlight = 0;
+  int maxInFlight = 0;
+
+  @override
+  String get id => 'fake_image_concurrency';
+
+  @override
+  String get name => '图片并发测试源';
+
+  @override
+  String get baseUrl => 'https://example.com/';
+
+  @override
+  String get imageReferer => baseUrl;
+
+  @override
+  Map<String, String> get imageHeaders => const {
+    'Referer': 'https://example.com/',
+  };
+
+  @override
+  List<SourceCategory> get categories => const [];
+
+  @override
+  Future<List<SourceComicSummary>> search(String keyword) async => const [];
+
+  @override
+  Future<List<SourceComicSummary>> fetchCategory(
+    String categoryId, {
+    int page = 1,
+  }) async => const [];
+
+  @override
+  Future<List<SourceComicSummary>> fetchRecommendations() async => const [];
+
+  @override
+  Future<int?> measureLatency() async => null;
+
+  @override
+  Future<SourceComicDetail> getDetail(String comicId) async =>
+      const SourceComicDetail(id: 'unused', title: 'unused');
+
+  @override
+  Future<List<SourceImage>> getChapterImages(String chapterId) async => [
+    for (var i = 1; i <= 8; i++)
+      SourceImage(url: 'https://example.com/$chapterId/$i.jpg'),
+  ];
+
+  @override
+  Future<Uint8List> fetchImageBytes(String url) async {
+    inFlight++;
+    if (inFlight > maxInFlight) maxInFlight = inFlight;
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    inFlight--;
+    return _fakeJpeg(url.hashCode);
+  }
+}
+
 Future<void> _waitFor(
   bool Function() condition, {
   Duration timeout = const Duration(seconds: 8),
@@ -240,6 +299,7 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(pathChannel, (call) async => tempRoot.path);
     await AppConfig().setDownloadPath(null);
+    await AppConfig().setDownloadThreads(2);
     ComicManager().resetAfterDataClear();
     manager.resetForTest();
     manager.registerTestSource(source);
@@ -251,6 +311,7 @@ void main() {
   tearDown(() async {
     manager.resetForTest();
     await AppConfig().setDownloadPath(null);
+    await AppConfig().setDownloadThreads(2);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(pathChannel, null);
     try {
@@ -412,7 +473,6 @@ void main() {
       chapters: [
         SourceChapter(id: 'bad', title: '偶发失败章节', index: 1, imageCount: 1),
         SourceChapter(id: 'hold', title: '阻塞章节', index: 2, imageCount: 1),
-        SourceChapter(id: 'tail', title: '后续章节', index: 3, imageCount: 1),
       ],
     );
     final task = await manager.enqueue(
@@ -422,8 +482,10 @@ void main() {
     );
     await activeSource.holdStarted.future.timeout(const Duration(seconds: 5));
     final bad = task.chapters.firstWhere((c) => c.id == 'bad');
+    final hold = task.chapters.firstWhere((c) => c.id == 'hold');
+    await _waitFor(() => !bad.downloading && bad.error != null);
     expect(task.status, DownloadTaskStatus.downloading);
-    expect(task.activeChapterIndex, 1);
+    expect(hold.downloading, isTrue);
     expect(bad.done, isFalse);
     expect(bad.error, isNotEmpty);
 
@@ -439,8 +501,30 @@ void main() {
     );
     expect(bad.done, isTrue);
     expect(bad.downloadedImages, 1);
-    expect(task.completedChapters, 3);
+    expect(task.completedChapters, 2);
     expect(task.failedChapterCount, 0);
-    expect(activeSource.requestedChapters, ['bad', 'hold', 'bad', 'tail']);
+    expect(activeSource.requestedChapters, ['bad', 'hold', 'bad']);
+  });
+
+  test('章节内图片下载按线程数并行执行（4 线程）', () async {
+    await AppConfig().setDownloadThreads(4);
+    final probe = _ImageConcurrencySource();
+    manager.registerTestSource(probe);
+    const detail = SourceComicDetail(
+      id: 'comic-image-parallel',
+      title: '图片并发测试',
+      chapters: [
+        SourceChapter(id: 'ch1', title: '第1话', index: 1, imageCount: 8),
+      ],
+    );
+    final task = await manager.enqueue(
+      source: probe,
+      detail: detail,
+      chapters: detail.chapters,
+    );
+    await _waitFor(() => task.status == DownloadTaskStatus.completed);
+    expect(task.completedChapters, 1);
+    expect(probe.maxInFlight, 4);
+    expect(task.chapters.single.downloadedImages, 8);
   });
 }

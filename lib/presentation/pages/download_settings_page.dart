@@ -137,7 +137,7 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        '同时下载同一章节的多张图片，当前 ${_threads} 线程（最多 4 线程）。默认双线程，线程越高越快，但部分站点可能限速。',
+                        '每个任务同时下载最多 2 个章节，每章可同时下载 ${_threads} 张图片（最多 4 线程）。默认双线程，线程越高越快，但部分站点可能限速。',
                         style: TextStyle(
                           fontSize: 12.5,
                           height: 1.45,
@@ -187,7 +187,7 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
           ),
           const SizedBox(height: 14),
           Text(
-            '说明：多线程只并行下载图片，不会绕过站点限流或付费章节；下载中切换线程会暂停进行中的任务并按新线程数续传，若频繁超时可切回双线程或单线程。',
+            '说明：每个任务默认同时下载最多 2 个章节，章节内再按所选线程数并行下载图片；只加速公开章节下载，不会绕过站点限流或付费章节。下载中切换线程会暂停进行中的任务并按新线程数续传，若频繁超时可切回双线程或单线程。',
             style: TextStyle(fontSize: 12, height: 1.5, color: c.secondaryText),
           ),
         ],

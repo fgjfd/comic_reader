@@ -180,7 +180,7 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
                     ),
                     const SizedBox(height: 1),
                     Text(
-                      '当前 $threads 线程${threads == 2 ? '（默认）' : ''} · 可同时下载 ${DownloadManager.maxConcurrentTasks} 个任务',
+                      '当前 $threads 线程${threads == 2 ? '（默认）' : ''} · 每任务最多并行 2 章 · 可同时下载 ${DownloadManager.maxConcurrentTasks} 个任务',
                       style: TextStyle(fontSize: 12, color: c.secondaryText),
                     ),
                   ],
@@ -314,7 +314,7 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
             Text(
               failedOnly
                   ? '所有下载任务都已完成。'
-                  : '在漫画详情页下载公开章节后，任务会在后台继续运行。\n默认双线程下载，可同时下载 ${DownloadManager.maxConcurrentTasks} 个任务；\n退出应用后自动暂停，下次进入可继续下载。',
+                  : '在漫画详情页下载公开章节后，任务会在后台继续运行。\n每任务默认并行 2 个章节、每章按线程数并行下载图片，可同时下载 ${DownloadManager.maxConcurrentTasks} 个任务；\n退出应用后自动暂停，下次进入可继续下载。',
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 13,
@@ -717,9 +717,7 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
     int index,
     DownloadChapterTask chapter,
   ) {
-    final active =
-        task.status == DownloadTaskStatus.downloading &&
-        task.activeChapterIndex == index;
+    final active = chapter.downloading;
     final errorText = chapter.error?.trim() ?? '';
     final canRetry =
         !active &&
