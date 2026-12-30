@@ -117,6 +117,8 @@ HTML 时 `items` / `fields` 使用元素选择器（见下）。
 ```
 
 - `request` 用于单请求详情；`infoRequest` + `chaptersRequest` 可拆成两次请求（如漫蛙）。
+- `moreChapters` 可选：额外章节列表请求（如读漫屋 `POST /morechapter`），包含 `request`、`items`、`fields`；
+  追加时按章节 id 去重。若 `chapters.reverseMerged` 为 `true`，合并后会反转章节顺序并重新生成 `index`。
 - `detail.extractVars` 可从 `infoRequest` 响应文本提取变量，供 `chaptersRequest` 和字段模板使用，例如：
   ```json
   "extractVars": { "mid": { "regex": "data-mid=[\"']([0-9]+)[\"']", "group": 1 } }
@@ -161,6 +163,10 @@ HTML 时 `items` / `fields` 使用元素选择器（见下）。
   `imagesPath`/`hostsPath`/`domainPath`/`base64Path` 拼接图片地址（好多漫使用 `keyHex` + 默认 `base64Mode: "decode"`）。
   好国漫使用 `keyUtf8` 与 `base64Mode: "encode"`（接口返回相对路径时先 UTF-8 后 Base64 再拼图床域名）；
   可选 `statusPath`/`blockedStatusValues` 在 `comic_status=down` 时判定下架，`excludeContains` 过滤占位图/logo/avatar。
+- `embedded`（`type: "dumanwu-reader"`，别名 `packed-xor-base64-json`）：读漫屋/mmlook 类章节页，
+  解包 `eval(function(p,a,c,k,e,d)...)` 后提取 `payloadPattern`（默认 `var __c0rst96="..."`），
+  根据 `readerIdPattern` 捕获 `.readerContainer[data-id]` 的下标从 `xorKeys` 取 XOR 密钥，
+  依次 Base64 解码 → 循环 XOR → 再次 Base64 解码为 JSON 图片 URL 数组。
 
 ## 字段选择器（HTML / JSON 通用能力）
 
@@ -186,7 +192,7 @@ HTML 示例：
 - 选择：`css`、`attr`、`attrs`、`text`、`classContains`、`classContainsAll`、`idStartsWith`、
   `attrEquals`、`attrContains`、`attrRegex`、`attrNotExists`、`hrefRegexAny`、`hrefNotRegex`、
   `textRegex`、`textNotRegex`、`textNotIn`。
-- 变换：`prefix`、`absolute`、`excludeContains`、`skipValues`、`skipRegex`、`regex`、
+- 变换：`prefix`、`suffix`、`absolute`、`excludeContains`、`skipValues`、`skipRegex`、`regex`、
   `regexGroup`、`replace`、`removePrefixRegex`、`removeRegex`、`splitRegex`、`trim`。
 - JSON 路径：`path`（点号路径，支持数组下标如 `data.list.0.title`）；数组列表用 `list` 字段或 `_evaluateList`。
 

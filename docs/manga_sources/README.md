@@ -32,6 +32,7 @@
 - `gmh.json`：G社漫画（移动公开 HTML + `v2.apikk.top` 章节/图片接口 + J7r 变长分段混淆图片列表解码 + 分类/推荐）
 - `haoduoman.json`：好多漫（公开 HTML + 章节页内嵌 `params` AES-CBC 本地解密 + 分类/推荐）
 - `haoguoman8_crawler.json`：好国漫（公开 SSR HTML + 搜索/24 个国家与题材分类/首页推荐/详情章节，UTF-8 密钥 AES-CBC 解密章节图片参数，图片必须携带站点 Referer）
+- `dumanwu.json`：读漫屋（移动端搜索 JSON/首页/16 个分类，桌面详情 + `/morechapter` 合并完整章节，解包 eval + `__c0rst96` XOR/Base64 图片列表）
 
 在线阅读器顶栏新增星标收藏并自动记录当前章节/图片位置；历史页合并本地与在线阅读记录，
 「我的 → 我的收藏」点击条目可重新获取详情并定位到上次阅读章节/图片。数据持久化到
@@ -87,6 +88,14 @@
   解密 `chapter_images` 优先使用完整 URL，相对路径按 `images_base64` 规则（编码模式）拼图床域名；
   `comic_status=down` 章节直接判为下架，过滤 logo/avatar/placeholder/blank.gif/spacer 占位图；
   封面与章节图片请求均携带 `Referer: https://www.haoguoman8.com/`。
+- **读漫屋 `dumanwu`**：移动端 `http://m.dumanwu1.com/` 首页解析 `div.view-list ul.view-ul li a`；
+  `POST /s`（表单 `k={{keywordUrl}}`）返回 JSON 搜索列表；分类 `POST /data/sort`（`s={{categoryTag}}&p={{page}}`）；
+  详情用桌面 `http://www.dumanwu1.com/{{id}}/` 解析 `.comicInfo` 元数据与 `.chapterlistload` 初始章节，
+  再 `POST /morechapter`（`id={{id}}`）取旧章节，合并去重后反转成正序（示例《全知读者视角》共 323 章）；
+  章节页为移动端页面，解包 `eval(function(p,a,c,k,e,d)...)` 得到 `var __c0rst96="..."`，
+  以 `.readerContainer[data-id]` 选择 XOR 密钥（`smkhy258`/`smkd95fv`/`md496952`/`cdcsdwq` 等 0~9），
+  Base64 → XOR → Base64 → JSON 得到 `shimolife.com` 图片地址。站点仅支持 HTTP，`AndroidManifest.xml`
+  已开启 `usesCleartextTraffic="true"`。
 - **在线阅读记录与收藏**：阅读器按章节/图片记录位置，收藏与历史保存到 `online_reading.json`；
   「我的 → 我的收藏」点击可回到上次阅读位置。
 - **后台下载到书架**：按本地漫画目录结构保存到 `comics/<书名>/`，生成 `Comic/Chapter/ComicImage`
