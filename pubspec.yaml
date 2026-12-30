@@ -2,7 +2,7 @@ name: comic
 description: "A new Flutter project."
 publish_to: 'none'
 
-version: 1.20.2+19
+version: 1.20.3+20
 
 environment:
   sdk: ^3.11.0
@@ -33,6 +33,12 @@ dependencies:
   encrypt: ^5.0.3
   html: ^0.15.8
   crypto: ^3.0.8
+
+dependency_overrides:
+  # 修复上游 pdfrx_engine 0.4.5 reloadPages 单页加载索引错位（覆盖第 1 页），
+  # 支持超大/超多页 PDF 按需加载真实页面尺寸而无需一次性加载全部页。
+  pdfrx_engine:
+    path: packages/pdfrx_engine
 
 dev_dependencies:
   flutter_test:

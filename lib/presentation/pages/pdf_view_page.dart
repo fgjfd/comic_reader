@@ -11,6 +11,30 @@ import '../../core/utils/bookmark_manager.dart';
 import '../../core/themes/theme_controller.dart';
 import '../../core/utils/haptics.dart';
 
+/// 每份 PDF 文档的按页加载队列：避免多个可见页面同时 reloadPages 互相覆盖。
+final Expando<Future<void>> _pdfPageLoadQueues =
+    Expando<Future<void>>('pdfPageLoadQueues');
+
+/// 按需加载指定页真实宽高并返回最新 Page 实例（已修复 reloadPages 索引错位）。
+Future<PdfPage> _ensurePdfPageLoaded(
+  PdfDocument document,
+  int pageNumber,
+) async {
+  var page = document.pages[pageNumber - 1];
+  if (page.isLoaded) return page;
+  final previous = _pdfPageLoadQueues[document] ?? Future<void>.value();
+  late Future<void> task;
+  task = previous.catchError((_) {}).then((_) async {
+    final current = document.pages[pageNumber - 1];
+    if (current.isLoaded) return;
+    await document.reloadPages(pageNumbersToReload: [pageNumber]);
+  });
+  _pdfPageLoadQueues[document] = task;
+  await task;
+  page = document.pages[pageNumber - 1];
+  return page;
+}
+
 /// PDF 婕敾闃呰椤?///
 /// 鐢?pdfrx 瀹炴椂娓叉煋 PDF 椤甸潰锛岀珫鍚戞棤缂濊鎺ユ粴鍔細
 /// - 姣忎釜绔犺妭 = 涓€涓?PDF 鏂囦欢锛坈hapter.path锛夛紝澶氱珷杩炵画婊氬姩
@@ -906,19 +930,6 @@ class _PdfListViewState extends State<_PdfListView> {
       },
     );
     _docCache[path] = doc;
-    // 订阅页面加载事件：渐进加载新增页面时刷新列表
-    _eventSubscription?.cancel();
-    _eventSubscription = doc.events.listen((event) {
-      if (event.type == PdfDocumentEventType.pageStatusChanged && mounted) {
-        setState(() {});
-      }
-    });
-    // 后台渐进加载所有页面：加快加载间隔（默认 250ms -> 30ms），
-    // 大 PDF 页面更快全部就绪；事件驱动列表刷新
-    doc.loadPagesProgressively().catchError((e) {
-      debugPrint('渐进加载 PDF 失败: $e');
-    });
-    // 限制缓存数量（保留最近 3 个）
     if (_docCache.length > 3) {
       final oldest = _docCache.keys.firstWhere(
         (k) => k != path && k != _currentPath,
@@ -1025,8 +1036,15 @@ class _PdfListViewState extends State<_PdfListView> {
   }
 
   /// 打开全屏缩放查看页（双击进入）
-  void _openZoomView(PdfDocument document, int pageNumber) {
+  void _openZoomView(PdfDocument document, int pageNumber) async {
     AppHaptics.lightImpact();
+    // 先按需加载该页，确保缩放页拿到的宽高是真实页面尺寸而不是渐进占位尺寸
+    try {
+      await _ensurePdfPageLoaded(document, pageNumber);
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
     final cfg = AppConfig();
     final c = ThemeController().colors;
     Navigator.of(context).push(
@@ -1334,8 +1352,11 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
     // 保证首帧就有正确高度，避免 ListView 从 0 高度突变为全高导致滚动跳动
     _pagePointSize = _getPagePointSize();
     _lastOrientation = MediaQuery.orientationOf(context);
-    // 优先使用共享缓存（滚动回看不重新渲染）
-    final cached = widget.sharedCache?[widget.pageNumber];
+    // 优先使用共享缓存（滚动回看不重新渲染）；未真正加载的页面不能复用占位尺寸缓存
+    final pageLoaded = widget.document.pages[widget.pageNumber - 1].isLoaded;
+    final cached = pageLoaded
+        ? (widget.sharedCache?[widget.pageNumber])
+        : null;
     if (cached != null && cached.isNotEmpty) {
       _tiles = cached;
       _renderSize = _calcRenderSize(_pagePointSize!);
@@ -1405,10 +1426,22 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
         oldWidget.document != widget.document ||
         oldWidget.pageNumber != widget.pageNumber;
     final scaleChanged = oldWidget.renderScale != widget.renderScale;
-    if (pageChanged || scaleChanged) {
+    // 渐进加载占位页尺寸不准：页面真正加载后尺寸会变化，必须刷新布局与渲染
+    final currentPage = widget.document.pages[widget.pageNumber - 1];
+    final currentSize = Size(
+      currentPage.width.toDouble(),
+      currentPage.height.toDouble(),
+    );
+    final pageSizeChanged =
+        currentPage.isLoaded &&
+        (_pagePointSize == null ||
+            (_pagePointSize!.width - currentSize.width).abs() > 0.01 ||
+            (_pagePointSize!.height - currentSize.height).abs() > 0.01);
+    final invalidateCache = scaleChanged || pageSizeChanged;
+    if (pageChanged || invalidateCache) {
       _disposeLocalImages();
-      if (scaleChanged) {
-        // 渲染倍率变化：旧分块分辨率失效，清理缓存后按新倍率重新渲染
+      if (invalidateCache) {
+        // 渲染倍率或页面真实尺寸变化：旧分块分辨率/比例失效，清理缓存后重新渲染
         final cache = widget.sharedCache;
         if (cache != null) {
           final removed = cache.remove(widget.pageNumber);
@@ -1419,11 +1452,15 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
           }
         }
         _pendingTiles.clear();
+        _renderSize = null;
+        _tiles = null;
       }
       // 先设置点尺寸，避免切章瞬间高度为 0 导致滚动跳动
       _pagePointSize = _getPagePointSize();
-      final cached = widget.sharedCache?[widget.pageNumber];
-      if (!scaleChanged && cached != null && cached.isNotEmpty) {
+      final cached = invalidateCache
+          ? null
+          : widget.sharedCache?[widget.pageNumber];
+      if (cached != null && cached.isNotEmpty) {
         _tiles = cached;
         _renderSize = _calcRenderSize(_pagePointSize!);
         _tileHeight = _renderSize!.height / _tiles!.length;
@@ -1469,9 +1506,45 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
   }
 
   Future<void> _initRender(int requestId) async {
-    final page = widget.document.pages[widget.pageNumber - 1];
+    var page = widget.document.pages[widget.pageNumber - 1];
+    if (!page.isLoaded) {
+      try {
+        page = await _ensurePdfPageLoaded(
+          widget.document,
+          widget.pageNumber,
+        );
+      } catch (e) {
+        debugPrint('按需加载 PDF 页面失败: $e');
+        return;
+      }
+      if (_disposed || requestId != _requestId) return;
+    }
     final pointSize = Size(page.width.toDouble(), page.height.toDouble());
-    _pagePointSize = pointSize;
+    final previousPointSize = _pagePointSize;
+    final sizeChanged =
+        previousPointSize == null ||
+        (previousPointSize.width - pointSize.width).abs() > 0.01 ||
+        (previousPointSize.height - pointSize.height).abs() > 0.01;
+    if (sizeChanged) {
+      _disposeLocalImages();
+      final cache = widget.sharedCache;
+      if (cache != null) {
+        final removed = cache.remove(widget.pageNumber);
+        if (removed != null) {
+          for (final img in removed) {
+            img?.dispose();
+          }
+        }
+      }
+      _pendingTiles.clear();
+      _pagePointSize = pointSize;
+      _renderSize = null;
+      _tiles = null;
+      if (mounted) setState(() {});
+    } else {
+      _pagePointSize = pointSize;
+    }
+
     final renderSize = _calcRenderSize(pointSize);
     _renderSize = renderSize;
 
@@ -1482,6 +1555,7 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
     );
     _tileHeight = renderSize.height / tileCount;
     _tiles = List<ui.Image?>.filled(tileCount, null);
+    if (mounted) setState(() {});
 
     // 立即渲染低清预览（快速显示内容）
     final previewHeight =
@@ -1666,7 +1740,8 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
               if (_preview != null)
                 RawImage(
                   image: _preview!,
-                  fit: BoxFit.fill,
+                  fit: BoxFit.fitWidth,
+                  alignment: Alignment.topCenter,
                   filterQuality: FilterQuality.low,
                 )
               else
