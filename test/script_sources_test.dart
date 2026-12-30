@@ -11,7 +11,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('站点脚本注册表', () {
-    test('内置脚本加载后包含漫蛙1/2/3、拷贝漫画、漫画1234、小包子、G社漫画、好多漫', () async {
+    test('内置脚本加载后包含漫蛙1/2/3、拷贝漫画、漫画1234、小包子、G社漫画、好多漫、好国漫、读漫屋', () async {
       await SourceRegistry.ensureLoaded(force: true);
       final ids = SourceRegistry.all.map((e) => e.id).toList();
       expect(
@@ -26,12 +26,17 @@ void main() {
           'gmh',
           'haoduoman',
           'haoguoman8_crawler',
+          'dumanwu',
         ]),
       );
-      expect(ids.length, 9);
+      expect(ids.length, 10);
       expect(
         SourceRegistry.all.firstWhere((s) => s.id == 'haoguoman8_crawler').name,
         '好国漫',
+      );
+      expect(
+        SourceRegistry.all.firstWhere((s) => s.id == 'dumanwu').name,
+        '读漫屋',
       );
       final manwa = SourceRegistry.all.where((s) => s.id.startsWith('manwa'));
       expect(manwa.map((s) => s.name).toSet(), {'漫蛙1', '漫蛙2', '漫蛙3'});
@@ -118,6 +123,7 @@ void main() {
         'gmh': '斗罗',
         'haoduoman': '斗罗',
         'haoguoman8_crawler': '斗破苍穹',
+        'dumanwu': '斗破苍穹',
       }.entries) {
         test('${entry.key} 搜索→详情→章节→图片', () async {
           await SourceRegistry.ensureLoaded(force: true);
@@ -176,6 +182,47 @@ void main() {
           print('[${entry.key}] image bytes=${bytes.length}');
         }, timeout: const Timeout(Duration(minutes: 3)));
       }
+
+      test(
+        'dumanwu 全知读者视角 完整目录与打包加密图片解析',
+        () async {
+          await SourceRegistry.ensureLoaded(force: true);
+          final source = SourceRegistry.all.firstWhere(
+            (s) => s.id == 'dumanwu',
+          );
+          final rec = await source.fetchRecommendations();
+          expect(rec, isNotEmpty, reason: '读漫屋首页推荐为空');
+          expect(rec.first.title.trim(), isNotEmpty);
+          expect(rec.first.id, isNotEmpty);
+          final categoryItems = await source.fetchCategory('1');
+          expect(categoryItems, isNotEmpty, reason: '读漫屋冒险分类为空');
+          expect(categoryItems.first.title.trim(), isNotEmpty);
+          final latency = await source.measureLatency();
+          expect(latency, isNotNull, reason: '读漫屋测速失败');
+          final detail = await source.getDetail('DjhyZKq');
+          expect(detail.title, '全知读者视角');
+          expect(detail.author, contains('Sleepy-C'));
+          expect(detail.coverUrl, startsWith('http'));
+          expect(detail.chapters.length, 323);
+          expect(detail.chapters.first.title, contains('序章'));
+          expect(detail.chapters.last.title, contains('322'));
+          final images = await source.getChapterImages(
+            detail.chapters.first.id,
+          );
+          expect(images.length, 60);
+          final bytes = await source.fetchImageBytes(images.first.url);
+          expect(bytes.length, greaterThan(100));
+          // ignore: avoid_print
+          print(
+            '[dumanwu] home=${rec.length} category=${categoryItems.length} '
+            'latency=${latency}ms detail="${detail.title}" '
+            'chapters=${detail.chapters.length} '
+            'first="${detail.chapters.first.title}" pages=${images.length} '
+            'imageBytes=${bytes.length}',
+          );
+        },
+        timeout: const Timeout(Duration(minutes: 5)),
+      );
 
       test(
         'haoguoman8_crawler 全部国家/题材分类、首页推荐、测速',

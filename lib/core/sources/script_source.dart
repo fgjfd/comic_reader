@@ -565,6 +565,14 @@ class ScriptComicSource implements ComicSource {
           continue;
         }
       }
+      if (next == 'x' && i + 2 < s.length) {
+        final code = int.tryParse(s.substring(i + 1, i + 3), radix: 16);
+        if (code != null) {
+          out.writeCharCode(code);
+          i += 2;
+          continue;
+        }
+      }
       switch (next) {
         case 'n':
           out.write('\n');
@@ -611,13 +619,16 @@ class ScriptComicSource implements ComicSource {
     return out;
   }
 
-  /// 从章节 HTML 中解密内嵌图片参数（AES-CBC + Base64 的 params）。
+  /// 从章节 HTML 中解密内嵌图片参数（AES-CBC / 打包 JS XOR Base64）。
   List<String> _decodeEmbeddedImages(
     Map<String, dynamic> spec,
     String text,
     String baseUrl,
   ) {
     final type = (spec['type'] as String? ?? '').toLowerCase();
+    if (type == 'packed-xor-base64-json' || type == 'dumanwu-reader') {
+      return _decodePackedXorBase64Json(spec, text, baseUrl);
+    }
     if (type != 'aes-params-json') {
       throw SourceException('不支持的嵌入图片解码方式：$type');
     }
@@ -730,6 +741,125 @@ class ScriptComicSource implements ComicSource {
     }
     if (out.isEmpty) throw const SourceException('章节图片列表为空');
     return out;
+  }
+
+  /// 解密读漫屋(mmlook)类章节：解包 eval(p,a,c,k,e,d) → 提取 __c0rst96
+  /// → Base64 → 按 readerContainer data-id 选 XOR 密钥 → Base64 → JSON 图片列表。
+  List<String> _decodePackedXorBase64Json(
+    Map<String, dynamic> spec,
+    String text,
+    String baseUrl,
+  ) {
+    final readerPattern =
+        spec['readerIdPattern'] as String? ??
+        r'''readerContainer[^>]*data-id=["'](\d+)["']''';
+    final readerMatch = RegExp(readerPattern, dotAll: true).firstMatch(text);
+    if (readerMatch == null) {
+      throw const SourceException('章节页面缺少阅读器标识');
+    }
+    final readerId = int.tryParse(readerMatch.group(1) ?? '');
+    final keysRaw = spec['xorKeys'];
+    if (readerId == null ||
+        keysRaw is! List ||
+        readerId < 0 ||
+        readerId >= keysRaw.length) {
+      throw const SourceException('章节阅读器密钥无效');
+    }
+    final key = utf8.encode(_stringValue(keysRaw[readerId]));
+    if (key.isEmpty) throw const SourceException('章节阅读器密钥为空');
+
+    var unlocked = text;
+    try {
+      unlocked = _unpackPackedJs(text);
+    } catch (_) {
+      // 兼容未压缩页面，直接在原始 HTML 中匹配。
+    }
+    final payloadPattern =
+        spec['payloadPattern'] as String? ??
+        r'''var\s+__c0rst96\s*=\s*["']([^"']+)["']''';
+    final payloadMatch =
+        RegExp(payloadPattern, dotAll: true).firstMatch(unlocked) ??
+        RegExp(payloadPattern, dotAll: true).firstMatch(text);
+    if (payloadMatch == null) {
+      throw const SourceException('章节页面缺少图片数据');
+    }
+
+    try {
+      final outer = SourceUtils.decodeBase64Loose(payloadMatch.group(1) ?? '');
+      for (var i = 0; i < outer.length; i++) {
+        outer[i] ^= key[i % key.length];
+      }
+      final inner = SourceUtils.decodeBase64Loose(utf8.decode(outer));
+      final dynamic decoded = jsonDecode(utf8.decode(inner));
+      if (decoded is! List) throw const FormatException('not a list');
+      final excludeRaw = spec['excludeContains'];
+      final exclude = excludeRaw is List
+          ? excludeRaw
+                .map((e) => _stringValue(e).trim().toLowerCase())
+                .where((e) => e.isNotEmpty)
+                .toList()
+          : const <String>[];
+      final out = <String>[];
+      for (final raw in decoded) {
+        var item = _stringValue(raw).trim();
+        if (item.isEmpty) continue;
+        if (item.startsWith('//')) item = 'https:$item';
+        if (!item.startsWith('http://') && !item.startsWith('https://')) {
+          item = SourceUtils.absoluteUrl(baseUrl, item) ?? item;
+        }
+        final lower = item.toLowerCase();
+        if (!SourceUtils.isHttpUrl(item) ||
+            lower.startsWith('data:') ||
+            lower.startsWith('javascript:') ||
+            lower.startsWith('mailto:')) {
+          continue;
+        }
+        if (exclude.any(lower.contains)) continue;
+        if (!out.contains(item)) out.add(item);
+      }
+      if (out.isEmpty) throw const SourceException('章节图片列表为空');
+      return out;
+    } catch (e) {
+      if (e is SourceException) rethrow;
+      throw const SourceException('章节图片数据解密失败');
+    }
+  }
+
+  /// 解包 Dean Edwards JavaScript Packer（eval(function(p,a,c,k,e,d){...})）。
+  String _unpackPackedJs(String html) {
+    final match = RegExp(
+      r'''eval\(function\(p,a,c,k,e,d\)\{[\s\S]*?\}\('([\s\S]*?)',(\d+),(\d+),'([\s\S]*?)'\.split\('\|'\),0,\{\}\)\)''',
+    ).firstMatch(html);
+    if (match == null) throw const FormatException('missing packed script');
+    final source = _decodeJsString(match.group(1) ?? '');
+    final radix = int.tryParse(match.group(2) ?? '') ?? 62;
+    final count = int.tryParse(match.group(3) ?? '') ?? 0;
+    final dictionary = _decodeJsString(match.group(4) ?? '').split('|');
+    var unpacked = source;
+    const chars = '0123456789abcdefghijklmnopqrstuvwxyz';
+    String tokenFor(int index) {
+      if (index == 0) return '0';
+      var value = index;
+      var token = '';
+      while (value > 0) {
+        final rem = value % radix;
+        value ~/= radix;
+        token =
+            (rem > 35 ? String.fromCharCode(rem + 29) : chars[rem]) + token;
+      }
+      return token;
+    }
+
+    for (var i = count - 1; i >= 0; i--) {
+      if (i < dictionary.length && dictionary[i].isNotEmpty) {
+        final token = tokenFor(i);
+        unpacked = unpacked.replaceAll(
+          RegExp('\\b${RegExp.escape(token)}\\b'),
+          dictionary[i],
+        );
+      }
+    }
+    return unpacked;
   }
 
   dynamic _jsonPath(dynamic root, String path) {
@@ -981,6 +1111,7 @@ class ScriptComicSource implements ComicSource {
       final shared = <String, dynamic>{};
       for (final k in const [
         'prefix',
+        'suffix',
         'absolute',
         'excludeContains',
         'skipValues',
@@ -1162,11 +1293,15 @@ class ScriptComicSource implements ComicSource {
     final hasAttr = spec['attr'] is String || spec['attrs'] is List;
     if (!hasAttr) s = SourceUtils.normalizeSpace(s);
 
-    final prefix = spec['prefix'];
-    if (prefix is String && prefix.isNotEmpty) {
-      s = _render(prefix, ctx.vars) + s;
-    }
-    if (spec['absolute'] == true) {
+      final prefix = spec['prefix'];
+      if (prefix is String && prefix.isNotEmpty) {
+        s = _render(prefix, ctx.vars) + s;
+      }
+      final suffix = spec['suffix'];
+      if (suffix is String && suffix.isNotEmpty) {
+        s = s + _render(suffix, ctx.vars);
+      }
+      if (spec['absolute'] == true) {
       final resolved = SourceUtils.absoluteUrl(ctx.baseUrl, s);
       if (resolved == null) return null;
       s = resolved;
@@ -1643,6 +1778,62 @@ class ScriptComicSource implements ComicSource {
           ),
         );
       }
+    }
+
+    final moreRaw = detailCfg['moreChapters'];
+    if (moreRaw is Map) {
+      final moreCfg = Map<String, dynamic>.from(moreRaw);
+      final moreReqRaw = moreCfg['request'];
+      if (moreReqRaw is Map) {
+        final moreDoc = await _fetchDoc(
+          Map<String, dynamic>.from(moreReqRaw),
+          detailVars,
+        );
+        final moreCtx = _Ctx(detailVars, moreDoc.url, json: moreDoc.json);
+        final moreItems = _extractItems(moreDoc, moreCfg['items'], moreCtx);
+        final moreFieldsRaw = moreCfg['fields'];
+        final moreFields = moreFieldsRaw is Map
+            ? Map<String, dynamic>.from(moreFieldsRaw)
+            : <String, dynamic>{};
+        final seenChapterIds = chapters.map((c) => c.id).toSet();
+        for (final item in moreItems) {
+          final chId = _resolveField(moreFields['id'], item, moreCtx);
+          if (chId.isEmpty || !seenChapterIds.add(chId)) continue;
+          var chTitle = _resolveField(moreFields['title'], item, moreCtx);
+          if (chTitle.isEmpty) chTitle = '第${chapters.length + 1}话';
+          chapters.add(
+            SourceChapter(
+              id: chId,
+              title: chTitle,
+              index: chapters.length + 1,
+              locked: _evalLocked(moreFields['locked'], item, moreCtx),
+              imageCount:
+                  int.tryParse(
+                    _resolveField(moreFields['imageCount'], item, moreCtx),
+                  ) ??
+                  0,
+            ),
+          );
+        }
+      }
+    }
+
+    if (chaptersCfgRaw is Map &&
+        chaptersCfgRaw['reverseMerged'] == true &&
+        chapters.length > 1) {
+      final reversed = chapters.reversed.toList();
+      chapters
+        ..clear()
+        ..addAll([
+          for (var i = 0; i < reversed.length; i++)
+            SourceChapter(
+              id: reversed[i].id,
+              title: reversed[i].title,
+              index: i + 1,
+              locked: reversed[i].locked,
+              imageCount: reversed[i].imageCount,
+            ),
+        ]);
     }
 
     return SourceComicDetail(

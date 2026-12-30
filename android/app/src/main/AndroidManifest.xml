@@ -15,7 +15,8 @@
     <application
         android:label="鲸阅"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true">
         <service
             android:name=".DownloadForegroundService"
             android:exported="false"

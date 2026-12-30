@@ -1,0 +1,221 @@
+{
+  "schema": 1,
+  "id": "dumanwu",
+  "name": "读漫屋",
+  "baseUrl": "http://m.dumanwu1.com/",
+  "imageReferer": "http://m.dumanwu1.com/",
+  "timeoutSeconds": 25,
+  "retries": 1,
+  "headers": {
+    "User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    "Referer": "http://m.dumanwu1.com/"
+  },
+  "imageHeaders": {
+    "User-Agent": "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+    "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+    "Referer": "http://m.dumanwu1.com/"
+  },
+  "speedTest": {
+    "request": {
+      "url": "{{base}}",
+      "format": "html",
+      "timeoutSeconds": 12,
+      "retries": 0
+    }
+  },
+  "categories": [
+    {"id": "1", "name": "冒险", "tag": "1"},
+    {"id": "2", "name": "热血", "tag": "2"},
+    {"id": "3", "name": "都市", "tag": "3"},
+    {"id": "4", "name": "玄幻", "tag": "4"},
+    {"id": "5", "name": "悬疑", "tag": "5"},
+    {"id": "6", "name": "耽美", "tag": "6"},
+    {"id": "7", "name": "恋爱", "tag": "7"},
+    {"id": "8", "name": "生活", "tag": "8"},
+    {"id": "9", "name": "搞笑", "tag": "9"},
+    {"id": "10", "name": "穿越", "tag": "10"},
+    {"id": "11", "name": "修真", "tag": "11"},
+    {"id": "12", "name": "后宫", "tag": "12"},
+    {"id": "13", "name": "女主", "tag": "13"},
+    {"id": "14", "name": "古风", "tag": "14"},
+    {"id": "15", "name": "连载", "tag": "15"},
+    {"id": "16", "name": "完结", "tag": "16"}
+  ],
+  "search": {
+    "request": {
+      "url": "{{base}}s",
+      "method": "POST",
+      "format": "json",
+      "body": "k={{keywordUrl}}",
+      "headers": {
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        "X-Requested-With": "XMLHttpRequest",
+        "Referer": "http://m.dumanwu1.com/"
+      },
+      "timeoutSeconds": 25,
+      "retries": 1
+    },
+    "items": "data",
+    "fields": {
+      "id": {"path": "id"},
+      "title": {"path": "name", "default": "漫画"},
+      "author": {"path": "author"},
+      "coverUrl": {"path": "imgurl", "absolute": true},
+      "description": {"path": "remarks"}
+    }
+  },
+  "home": {
+    "request": {
+      "url": "{{base}}",
+      "format": "html",
+      "timeoutSeconds": 60,
+      "retries": 0
+    },
+    "items": {
+      "css": "div.view-list ul.view-ul li a[href]"
+    },
+    "fields": {
+      "id": {
+        "attr": "href",
+        "regex": "^/([^/?#]+)/?$",
+        "regexGroup": 1
+      },
+      "title": {
+        "fallbacks": [
+          {"css": ".detail-title"},
+          {"attr": "title"}
+        ]
+      },
+      "coverUrl": {
+        "css": ".detail img",
+        "attrs": ["data-src", "src"],
+        "absolute": true,
+        "excludeContains": ["load.gif", "placeholder"]
+      },
+      "description": {"css": ".chap-detail"}
+    }
+  },
+  "category": {
+    "request": {
+      "url": "{{base}}data/sort",
+      "method": "POST",
+      "format": "json",
+      "body": "s={{categoryTag}}&p={{page}}",
+      "headers": {
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        "X-Requested-With": "XMLHttpRequest",
+        "Referer": "http://m.dumanwu1.com/"
+      },
+      "timeoutSeconds": 50,
+      "retries": 1
+    },
+    "items": "data"
+  },
+  "detail": {
+    "infoRequest": {
+      "url": "http://www.dumanwu1.com/{{id}}/",
+      "format": "html",
+      "timeoutSeconds": 60,
+      "retries": 0
+    },
+    "fields": {
+      "title": {
+        "fallbacks": [
+          {"css": "h1.name_mh"},
+          {"css": ".detinfo h1"},
+          {"css": "title"}
+        ]
+      },
+      "coverUrl": {
+        "css": ".mhcover img",
+        "attrs": ["data-src", "src"],
+        "absolute": true,
+        "excludeContains": ["load.gif", "placeholder"]
+      },
+      "author": {
+        "css": ".detinfo",
+        "regex": "作\\s*者：\\s*([^\\s]+)",
+        "regexGroup": 1
+      },
+      "description": {
+        "fallbacks": [
+          {"css": ".detinfo .content"},
+          {"css": ".detinfo"}
+        ]
+      }
+    },
+    "chapters": {
+      "items": {
+        "css": "div.chapterlistload ul a[href]"
+      },
+      "fields": {
+        "id": {
+          "attr": "href",
+          "prefix": "http://m.dumanwu1.com"
+        },
+        "title": {
+          "fallbacks": [
+            {"css": "li"},
+            {}
+          ],
+          "default": "第{{index}}话"
+        }
+      },
+      "reverseMerged": true
+    },
+    "moreChapters": {
+      "request": {
+        "url": "http://www.dumanwu1.com/morechapter",
+        "method": "POST",
+        "format": "json",
+        "body": "id={{id}}",
+        "headers": {
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+          "X-Requested-With": "XMLHttpRequest",
+          "Referer": "http://www.dumanwu1.com/"
+        },
+        "timeoutSeconds": 30,
+        "retries": 1
+      },
+      "items": "data",
+      "fields": {
+        "id": {
+          "path": "chapterid",
+          "prefix": "http://m.dumanwu1.com/{{id}}/",
+          "suffix": ".html"
+        },
+        "title": {
+          "path": "chaptername",
+          "default": "第{{index}}话"
+        }
+      }
+    }
+  },
+  "images": {
+    "request": {
+      "url": "{{id}}",
+      "format": "html",
+      "timeoutSeconds": 90,
+      "retries": 0
+    },
+    "embedded": {
+      "type": "dumanwu-reader",
+      "readerIdPattern": "readerContainer[^>]*data-id=\"(\\d+)\"",
+      "xorKeys": [
+        "smkhy258",
+        "smkd95fv",
+        "md496952",
+        "cdcsdwq",
+        "vbfsa256",
+        "cawf151c",
+        "cd56cvda",
+        "8kihnt9",
+        "dso15tlo",
+        "5ko6plhy"
+      ],
+      "payloadPattern": "var\\s+__c0rst96\\s*=\\s*[\"']([^\"']+)[\"']"
+    }
+  }
+}

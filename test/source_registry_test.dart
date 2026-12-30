@@ -36,6 +36,7 @@ void main() {
         'gmh',
         'haoduoman',
         'haoguoman8_crawler',
+        'dumanwu',
       ]),
     );
   });
