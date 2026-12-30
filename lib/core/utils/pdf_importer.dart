@@ -2,7 +2,6 @@
 import 'package:flutter/foundation.dart';
 import 'dart:typed_data';
 
-import 'package:archive/archive.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as path;
@@ -10,7 +9,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 import '../models/comic_model.dart';
-import 'zip_importer.dart' show ImportProgress, ImportProgressCallback;
+import 'transfer_manager.dart';
+import 'zip_importer.dart' show ImportProgress, ImportProgressCallback, ZipImporter;
 
 /// PDF 漫画导入器
 ///
@@ -75,93 +75,143 @@ class PdfImporter {
     final resolvedZipPath = zipPath!;
     final String comicName = path.basenameWithoutExtension(resolvedZipPath);
 
-    _reportProgress(onProgress, '读取压缩包', 5, 100, '正在读取压缩包...');
-    final Uint8List zipBytes = await File(resolvedZipPath).readAsBytes();
-    final archive = ZipDecoder().decodeBytes(zipBytes);
-
-    // 收集压缩包内所有 PDF 文件（按文件名自然排序保持章序：1,2,10 而非 1,10,2）
-    final pdfEntries = <ArchiveFile>[];
-    for (final file in archive.files) {
-      if (file.isFile &&
-          file.name.toLowerCase().endsWith('.pdf') &&
-          !file.name.startsWith('__MACOSX')) {
-        pdfEntries.add(file);
-      }
-    }
-    pdfEntries.sort((a, b) => _naturalCompare(a.name, b.name));
-
-    if (pdfEntries.isEmpty) {
-      throw Exception('压缩包内没有找到 PDF 文件');
-    }
-
     for (var comic in existingComics) {
       if (comic.name == comicName) {
         throw Exception('漫画 "$comicName" 已存在于书架中');
       }
     }
+    _throwIfCancelled();
 
-    // 建立应用目录结构
     final appDocDir = await getApplicationDocumentsDirectory();
-    final comicDir = Directory(
-      '${appDocDir.path}${Platform.pathSeparator}comics${Platform.pathSeparator}$comicName',
+    final comicsDir = Directory(
+      '${appDocDir.path}${Platform.pathSeparator}comics',
     );
-    if (comicDir.existsSync()) {
-      comicDir.deleteSync(recursive: true);
-    }
-    comicDir.createSync(recursive: true);
-
-    _reportProgress(
-      onProgress,
-      '解析',
-      10,
-      100,
-      '解析 ${pdfEntries.length} 个 PDF...',
+    if (!comicsDir.existsSync()) comicsDir.createSync(recursive: true);
+    final tempDir = Directory(
+      '${comicsDir.path}${Platform.pathSeparator}.pdfzip_${DateTime.now().microsecondsSinceEpoch}',
     );
+    tempDir.createSync(recursive: true);
+    Directory? comicDir;
 
-    final chapters = <Chapter>[];
-    String? coverImagePath;
-
-    for (var i = 0; i < pdfEntries.length; i++) {
-      final entry = pdfEntries[i];
-      final fileName = entry.name.split('/').last;
-      final chapterDir = Directory(
-        '${comicDir.path}${Platform.pathSeparator}chapters${Platform.pathSeparator}${i + 1}',
+    try {
+      _reportProgress(onProgress, '解压压缩包', 5, 100, '正在解压压缩包...');
+      await ZipImporter.extractArchiveToDirectory(
+        resolvedZipPath,
+        tempDir,
+        onProgress: onProgress,
+        progressStart: 5,
+        progressEnd: 30,
       );
-      chapterDir.createSync(recursive: true);
-      final outFile = File(
-        '${chapterDir.path}${Platform.pathSeparator}$fileName',
-      );
-      outFile.writeAsBytesSync(entry.content);
+      _throwIfCancelled();
 
-      // 提取首页作为封面（取第一个 PDF 的首页）
-      if (i == 0) {
-        coverImagePath = await _renderCoverToFile(
-          outFile.path,
-          comicDir.path,
-          'cover.jpg',
-          onProgress,
-        );
+      // 收集压缩包内所有 PDF 文件（按文件名自然排序保持章序：1,2,10 而非 1,10,2）
+      final pdfFiles = <File>[];
+      for (final entity in tempDir.listSync(recursive: true)) {
+        if (entity is! File) continue;
+        final name = path.basename(entity.path);
+        if (name.startsWith('__MACOSX') || name.startsWith('._')) continue;
+        if (path.extension(entity.path).toLowerCase() == '.pdf') {
+          pdfFiles.add(entity);
+        }
+      }
+      pdfFiles.sort(
+        (a, b) => _naturalCompare(
+          path.basename(a.path).toLowerCase(),
+          path.basename(b.path).toLowerCase(),
+        ),
+      );
+      if (pdfFiles.isEmpty) {
+        throw Exception('压缩包内没有找到 PDF 文件');
       }
 
-      final chapterName = path.basenameWithoutExtension(fileName);
-      chapters.add(Chapter(i + 1, outFile.path, const [], title: chapterName));
+      final createdComicDir = Directory(
+        '${comicsDir.path}${Platform.pathSeparator}$comicName',
+      );
+      if (createdComicDir.existsSync()) {
+        createdComicDir.deleteSync(recursive: true);
+      }
+      createdComicDir.createSync(recursive: true);
+      comicDir = createdComicDir;
 
       _reportProgress(
         onProgress,
         '解析',
-        10 + ((i + 1) / pdfEntries.length * 80).round(),
+        30,
         100,
-        '解析 $chapterName (${i + 1}/${pdfEntries.length})',
+        '解析 ${pdfFiles.length} 个 PDF...',
       );
-    }
 
-    _reportProgress(onProgress, '完成', 100, 100, '导入完成');
-    return Comic(
-      comicName,
-      chapters,
-      coverImagePath: coverImagePath,
-      type: 'pdf',
-    );
+      final chapters = <Chapter>[];
+      String? coverImagePath;
+
+      for (var i = 0; i < pdfFiles.length; i++) {
+        _throwIfCancelled();
+        final pdfFile = pdfFiles[i];
+        final fileName = path.basename(pdfFile.path);
+        final chapterDir = Directory(
+          '${createdComicDir.path}${Platform.pathSeparator}chapters${Platform.pathSeparator}${i + 1}',
+        );
+        chapterDir.createSync(recursive: true);
+        final outFile = File(
+          '${chapterDir.path}${Platform.pathSeparator}$fileName',
+        );
+        try {
+          await pdfFile.rename(outFile.path);
+        } catch (_) {
+          await _copyFileWithProgress(pdfFile, outFile);
+        }
+        _throwIfCancelled();
+
+        // 提取首页作为封面（取第一个 PDF 的首页）
+        if (i == 0) {
+          coverImagePath = await _renderCoverToFile(
+            outFile.path,
+            createdComicDir.path,
+            'cover.jpg',
+            onProgress,
+          );
+        }
+
+        final chapterName = path.basenameWithoutExtension(fileName);
+        chapters.add(
+          Chapter(i + 1, outFile.path, const [], title: chapterName),
+        );
+
+        _reportProgress(
+          onProgress,
+          '解析',
+          30 + ((i + 1) / pdfFiles.length * 65).round(),
+          100,
+          '解析 $chapterName (${i + 1}/${pdfFiles.length})',
+        );
+      }
+
+      _reportProgress(onProgress, '完成', 100, 100, '导入完成');
+      return Comic(
+        comicName,
+        chapters,
+        coverImagePath: coverImagePath,
+        type: 'pdf',
+      );
+    } on ImportCancelledException {
+      try {
+        if (comicDir != null && comicDir.existsSync()) {
+          comicDir.deleteSync(recursive: true);
+        }
+      } catch (_) {}
+      rethrow;
+    } catch (_) {
+      try {
+        if (comicDir != null && comicDir.existsSync()) {
+          comicDir.deleteSync(recursive: true);
+        }
+      } catch (_) {}
+      rethrow;
+    } finally {
+      try {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      } catch (_) {}
+    }
   }
 
   /// 导入一组 PDF 路径，每个 PDF 生成一个独立漫画
@@ -181,6 +231,7 @@ class PdfImporter {
     }
 
     for (var i = 0; i < pdfPaths.length; i++) {
+      _throwIfCancelled();
       final pdfPath = pdfPaths[i];
       final comicName = path.basenameWithoutExtension(pdfPath);
 
@@ -214,7 +265,58 @@ class PdfImporter {
       final savedPdf = File(
         '${comicDir.path}${Platform.pathSeparator}$comicName.pdf',
       );
-      await File(pdfPath).copy(savedPdf.path);
+      try {
+        // 原生 SAF 缓存文件与书架目录同在应用数据盘，直接 rename 即可：
+        // 避免 2GB+ PDF 导入时再复制一份（节省一半空间与大量 IO 时间）。
+        var movedFromCache = false;
+        if (_isImportCachePath(pdfPath)) {
+          try {
+            final source = File(pdfPath);
+            if (await source.exists()) {
+              await source.rename(savedPdf.path);
+              movedFromCache = true;
+              final overall = (i + 1) / pdfPaths.length * 80;
+              _reportProgress(
+                onProgress,
+                '复制',
+                overall.round().clamp(0, 100),
+                100,
+                '正在导入 $comicName...',
+              );
+            }
+          } catch (e) {
+            debugPrint('移动导入缓存失败，回退复制: $e');
+            movedFromCache = false;
+          }
+        }
+        if (!movedFromCache) {
+          await _copyFileWithProgress(
+            File(pdfPath),
+            savedPdf,
+            onProgressBytes: (copied, total) {
+              final fileFraction = total > 0
+                  ? (copied / total).clamp(0.0, 1.0)
+                  : 0.0;
+              final overall = (i + fileFraction) / pdfPaths.length * 80;
+              _reportProgress(
+                onProgress,
+                '复制',
+                overall.round().clamp(0, 100),
+                100,
+                total > 0
+                    ? '正在复制 $comicName（${(fileFraction * 100).round()}%）'
+                    : '正在复制 $comicName...',
+              );
+            },
+          );
+        }
+      } on ImportCancelledException {
+        try {
+          if (comicDir.existsSync()) comicDir.deleteSync(recursive: true);
+        } catch (_) {}
+        rethrow;
+      }
+      _throwIfCancelled();
 
       final coverImagePath = await _renderCoverToFile(
         savedPdf.path,
@@ -223,6 +325,7 @@ class PdfImporter {
         onProgress,
       );
 
+      _throwIfCancelled();
       comics.add(
         Comic(
           comicName,
@@ -246,12 +349,14 @@ class PdfImporter {
   ) async {
     PdfDocument? doc;
     try {
-      _reportProgress(onProgress, '封面', 90, 100, '正在提取封面...');
+      _throwIfCancelled();
+      _reportProgress(onProgress, '渲染', 90, 100, '正在读取封面...');
       doc = await PdfDocument.openFile(pdfPath);
+      _throwIfCancelled();
       if (doc.pages.isEmpty) return null;
 
       final page = doc.pages.first;
-      // 按 480px 高渲染封面（够书架缩略图用，省内存）
+      // 按 480px 高度渲染封面（清晰度够用于书架缩略图，省内存）
       const double coverHeight = 480;
       final scale = coverHeight / page.height;
       final PdfImage? image = await page.render(
@@ -259,6 +364,7 @@ class PdfImporter {
         fullHeight: page.height * scale,
         backgroundColor: 0xFFFFFFFF,
       );
+      _throwIfCancelled();
       if (image == null) return null;
 
       try {
@@ -276,11 +382,52 @@ class PdfImporter {
       } finally {
         image.dispose();
       }
+    } on ImportCancelledException {
+      rethrow;
     } catch (e) {
-      debugPrint('提取封面失败: $e');
+      debugPrint('获取封面失败: $e');
       return null;
     } finally {
       await doc?.dispose();
+    }
+  }
+
+  /// 原生 SAF 选择器复制到应用 cache/import_cache 下的临时文件。
+  static bool _isImportCachePath(String filePath) {
+    final normalized = filePath.replaceAll('\\', '/');
+    return normalized.contains('/cache/import_cache/');
+  }
+
+  static void _throwIfCancelled() {
+    if (TransferManager.instance.isCancelRequested) {
+      throw const ImportCancelledException();
+    }
+  }
+
+  /// 分块流式复制文件，支持进度回调与用户停止（用于大文件）。
+  static Future<void> _copyFileWithProgress(
+    File source,
+    File target, {
+    void Function(int copied, int total)? onProgressBytes,
+  }) async {
+    final total = await source.length();
+    final input = await source.open();
+    final output = await target.open(mode: FileMode.write);
+    var copied = 0;
+    final buffer = Uint8List(256 * 1024);
+    try {
+      while (true) {
+        _throwIfCancelled();
+        final read = await input.readInto(buffer);
+        if (read <= 0) break;
+        await output.writeFrom(buffer, 0, read);
+        copied += read;
+        onProgressBytes?.call(copied, total);
+      }
+      await output.flush();
+    } finally {
+      await input.close();
+      await output.close();
     }
   }
 

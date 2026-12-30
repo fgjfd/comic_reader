@@ -14,6 +14,7 @@ import 'package:xml/xml.dart';
 
 import '../models/comic_model.dart';
 import 'image_dimension_reader.dart';
+import 'transfer_manager.dart';
 import 'zip_importer.dart' show ImportProgress, ImportProgressCallback;
 
 /// 章节中间数据（统一 epub_pro 解析与 GBK 兜底解析的输出）
@@ -77,8 +78,29 @@ class EpubImporter {
       }
     }
 
+    _throwIfCancelled();
     _reportProgress(onProgress, '读取文件', 5, 100, '正在读取 EPUB 文件...');
-    final Uint8List bytes = await File(epubPath).readAsBytes();
+    final epubFile = File(epubPath);
+    final totalBytes = await epubFile.length();
+    final byteBuilder = BytesBuilder(copy: false);
+    var readBytes = 0;
+    await for (final chunk in epubFile.openRead()) {
+      _throwIfCancelled();
+      byteBuilder.add(chunk);
+      readBytes += chunk.length;
+      if (totalBytes > 0) {
+        final fraction = (readBytes / totalBytes).clamp(0.0, 1.0);
+        _reportProgress(
+          onProgress,
+          '读取文件',
+          5 + (fraction * 10).round(),
+          100,
+          '正在读取 EPUB 文件 ${(fraction * 100).round()}%',
+        );
+      }
+    }
+    final Uint8List bytes = byteBuilder.takeBytes();
+    _throwIfCancelled();
 
     Directory appDocDir = await getApplicationDocumentsDirectory();
     Directory comicDir = Directory(
@@ -263,6 +285,7 @@ class EpubImporter {
         .toList();
 
     for (var i = 0; i < dedupedChapters.length; i++) {
+      _throwIfCancelled();
       final ch = dedupedChapters[i];
       final html = _rewriteHtml(
         ch.htmlContent,
@@ -560,6 +583,7 @@ class EpubImporter {
     var chapterNumber = 1;
 
     for (var gi = 0; gi < total; gi++) {
+      _throwIfCancelled();
       final group = finalGroups[gi];
       final chapterDir = Directory(
         '${comicDir.path}${Platform.pathSeparator}chapters${Platform.pathSeparator}$chapterNumber',
@@ -570,6 +594,7 @@ class EpubImporter {
       var position = 0;
 
       for (final pageRef in group.pages) {
+        _throwIfCancelled();
         String html = '';
         try {
           html = await pageRef.readHtmlContent();
@@ -583,6 +608,7 @@ class EpubImporter {
         ).allMatches(html).map((m) => m.group(1)!).toList();
 
         for (final src in imgSrcs) {
+          _throwIfCancelled();
           final imgKey = _lookupKey(
             imageRefs,
             contentDir,
@@ -835,6 +861,12 @@ class EpubImporter {
       return utf8.decode(bytes);
     } catch (_) {
       return gbk.decode(bytes);
+    }
+  }
+
+  static void _throwIfCancelled() {
+    if (TransferManager.instance.isCancelRequested) {
+      throw const ImportCancelledException();
     }
   }
 

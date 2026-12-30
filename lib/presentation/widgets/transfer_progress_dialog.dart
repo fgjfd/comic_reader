@@ -56,10 +56,30 @@ void showTransferProgressDialog(BuildContext context) {
                           ),
                         ),
                       ],
+                      if (tm.isCancelRequested) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          '正在停止当前导入，请稍候…',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                      ],
                     ],
                   )
                 : Text('当前没有进行中的任务', style: TextStyle(color: c.secondaryText)),
             actions: [
+              if (tm.isActive)
+                TextButton(
+                  onPressed: tm.isCancelRequested
+                      ? null
+                      : () => tm.requestCancel(),
+                  style: TextButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.error,
+                  ),
+                  child: Text(tm.isCancelRequested ? '正在停止…' : '停止导入'),
+                ),
               TextButton(
                 onPressed: () => Navigator.pop(context),
                 child: const Text('关闭'),

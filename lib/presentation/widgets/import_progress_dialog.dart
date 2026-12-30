@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../core/utils/transfer_manager.dart';
 import '../../core/utils/zip_importer.dart';
 
 /// 展示导入进度对话框（可后台运行）
@@ -76,6 +77,22 @@ void showImportProgressDialog(
             },
           ),
           actions: [
+            ListenableBuilder(
+              listenable: TransferManager.instance,
+              builder: (context, _) {
+                final cancelled =
+                    TransferManager.instance.isCancelRequested;
+                return TextButton(
+                  onPressed: cancelled
+                      ? null
+                      : () => TransferManager.instance.requestCancel(),
+                  style: TextButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.error,
+                  ),
+                  child: Text(cancelled ? '正在停止…' : '停止导入'),
+                );
+              },
+            ),
             TextButton(
               onPressed: () => Navigator.pop(context),
               child: const Text('后台运行'),

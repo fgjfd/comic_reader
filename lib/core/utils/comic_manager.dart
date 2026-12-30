@@ -586,6 +586,7 @@ class ComicManager {
   Future<BatchImportResult> importPaths(
     List<String> paths, {
     ImportProgressCallback? onProgress,
+    bool manageTransfer = true,
   }) async {
     final result = BatchImportResult();
     if (paths.isEmpty) return result;
@@ -594,14 +595,31 @@ class ComicManager {
       return result;
     }
     isImporting = true;
-    // 全局任务进度（供设置页传输进度查看）
-    TransferManager.instance.begin('import', '正在导入文件…');
+    final tm = TransferManager.instance;
+    final totalCount = paths.length;
+    var completedCount = 0;
+    if (manageTransfer) {
+      tm.begin('import', '正在导入文件…');
+      tm.update(0, totalCount, '', '准备导入…');
+    }
+    void handleProgress(ImportProgress progress) {
+      onProgress?.call(progress);
+      if (tm.isActive) {
+        tm.updateCurrentProgress(
+          progress.current,
+          progress.total,
+          progress.message,
+        );
+      }
+    }
+
     try {
       // PDF 文件单独一批处理：多个 PDF 每个生成独立漫画
       final pdfFiles = paths
           .where((f) => f.toLowerCase().endsWith('.pdf'))
           .toList();
       if (pdfFiles.isNotEmpty) {
+        if (tm.isCancelRequested) throw const ImportCancelledException();
         onProgress?.call(
           ImportProgress(
             stage: '导入',
@@ -610,19 +628,25 @@ class ComicManager {
             message: '正在导入 ${pdfFiles.length} 个 PDF...',
           ),
         );
-        TransferManager.instance.update(0, pdfFiles.length, '', '正在导入 PDF…');
+        tm.update(completedCount, totalCount, '', '正在导入 PDF…');
         try {
           final newComics = await PdfImporter.importPdfFiles(
             comics,
-            onProgress: onProgress,
+            onProgress: handleProgress,
             filePaths: pdfFiles,
           );
           for (final c in newComics) {
             await saveComic(c);
             result.success++;
           }
+        } on ImportCancelledException {
+          rethrow;
         } catch (e) {
           result.errors.add('PDF: $e');
+        }
+        completedCount += pdfFiles.length;
+        if (!tm.isCancelRequested) {
+          tm.update(completedCount, totalCount, '', 'PDF 处理完成');
         }
       }
 
@@ -640,6 +664,7 @@ class ComicManager {
 
       Future<void> worker() async {
         while (true) {
+          if (tm.isCancelRequested) throw const ImportCancelledException();
           final i = nextIndex++;
           if (i >= others.length) return;
           final filePath = others[i];
@@ -649,53 +674,73 @@ class ComicManager {
           onProgress?.call(
             ImportProgress(
               stage: '导入',
-              current: i,
-              total: others.length,
-              message: '正在导入 (${i + 1}/${others.length}) $fileName',
+              current: completedCount,
+              total: totalCount,
+              message: '正在导入 (${completedCount + 1}/$totalCount) $fileName',
             ),
           );
-          TransferManager.instance.update(
-            i,
-            others.length,
+          tm.update(
+            completedCount,
+            totalCount,
             fileName,
-            '正在导入 (${i + 1}/${others.length})',
+            '正在导入 (${completedCount + 1}/$totalCount)',
           );
 
           try {
+            if (tm.isCancelRequested) throw const ImportCancelledException();
             // 已导入/正在导入的书都视为已存在，避免并发下同名重复导入
             final existing = List<Comic>.from(comics)..addAll(importedComics);
             Comic? newComic;
             if (ext == 'epub') {
               newComic = await EpubImporter.importEpub(
                 existing,
-                onProgress: onProgress,
+                onProgress: handleProgress,
                 filePath: filePath,
               );
             } else if (ext == 'txt') {
               newComic = await TxtImporter.importTxt(
                 filePath: filePath,
                 existingComics: existing,
+                onProgress: handleProgress,
               );
             } else {
               newComic = await ZipImporter.importZip(
                 existing,
-                onProgress: onProgress,
+                onProgress: handleProgress,
                 filePath: filePath,
               );
             }
+            if (tm.isCancelRequested) throw const ImportCancelledException();
 
             if (newComic != null) {
               importedComics.add(newComic);
               result.success++;
             }
+          } on ImportCancelledException {
+            rethrow;
           } catch (e) {
             result.errors.add('$fileName: $e');
+          } finally {
+            completedCount++;
+            if (tm.isActive && !tm.isCancelRequested) {
+              tm.update(
+                completedCount,
+                totalCount,
+                fileName,
+                '已完成 $completedCount/$totalCount',
+              );
+            }
           }
         }
       }
 
-      // 启动并发 worker
-      await Future.wait(List.generate(maxConcurrent, (_) => worker()));
+      // 启动并发 worker；用户停止时尽快结束所有 worker 并抛出取消异常
+      try {
+        await Future.wait(List.generate(maxConcurrent, (_) => worker()));
+      } on ImportCancelledException {
+        rethrow;
+      }
+      if (tm.isCancelRequested) throw const ImportCancelledException();
 
       // 全部导入完成后统一保存到书架（串行写盘）
       for (final c in importedComics) {
@@ -703,7 +748,7 @@ class ComicManager {
       }
       return result;
     } finally {
-      TransferManager.instance.finish();
+      if (manageTransfer) tm.finish();
       isImporting = false;
     }
   }

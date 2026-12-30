@@ -9,6 +9,8 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 import '../models/comic_model.dart';
 import 'app_config.dart';
+import 'transfer_manager.dart';
+import 'zip_importer.dart' show ImportProgress, ImportProgressCallback;
 
 /// TXT 文件导入器
 ///
@@ -23,6 +25,7 @@ class TxtImporter {
   static Future<Comic?> importTxt({
     required String filePath,
     required List<Comic> existingComics,
+    ImportProgressCallback? onProgress,
   }) async {
     final bookName = path.basenameWithoutExtension(filePath);
     for (final comic in existingComics) {
@@ -30,13 +33,35 @@ class TxtImporter {
         throw Exception('文件 "$bookName" 已存在于书架中');
       }
     }
+    _throwIfCancelled();
+    _reportProgress(onProgress, '读取文本', 0, 100, '正在读取文本文件...');
 
-    // 读取并解码文本（顺带校验内容非空）
-    final bytes = await File(filePath).readAsBytes();
+    // 分块读取并实时上报进度，同时支持中途停止
+    final inputFile = File(filePath);
+    final totalBytes = await inputFile.length();
+    final builder = BytesBuilder(copy: false);
+    var readBytes = 0;
+    await for (final chunk in inputFile.openRead()) {
+      _throwIfCancelled();
+      builder.add(chunk);
+      readBytes += chunk.length;
+      if (totalBytes > 0) {
+        final fraction = (readBytes / totalBytes).clamp(0.0, 1.0);
+        _reportProgress(
+          onProgress,
+          '读取文本',
+          (fraction * 25).round(),
+          100,
+          '正在读取文本文件 ${(fraction * 100).round()}%',
+        );
+      }
+    }
+    final bytes = builder.takeBytes();
     final text = _decodeText(bytes);
     if (text.trim().isEmpty) {
       throw Exception('文件内容为空');
     }
+    _throwIfCancelled();
 
     // 写入应用目录
     final appDocDir = await getApplicationDocumentsDirectory();
@@ -55,7 +80,11 @@ class TxtImporter {
     sourceFile.writeAsStringSync(text, flush: true);
 
     // 按配置拆章
-    final chapterList = _writeChapters(comicDir, text);
+    final chapterList = _writeChapters(
+      comicDir,
+      text,
+      onProgress: onProgress,
+    );
 
     // 默认封面：生成带书名的图
     final coverPath = await _generateCover(bookName, comicDir.path);
@@ -100,7 +129,11 @@ class TxtImporter {
   }
 
   /// 按当前配置把文本拆章写入 chapters/，返回章节列表
-  static List<Chapter> _writeChapters(Directory comicDir, String text) {
+  static List<Chapter> _writeChapters(
+    Directory comicDir,
+    String text, {
+    ImportProgressCallback? onProgress,
+  }) {
     final cfg = AppConfig();
     final splitByParagraph = cfg.txtSplitByParagraph;
     final perChapter = splitByParagraph
@@ -118,6 +151,7 @@ class TxtImporter {
 
     final chapterList = <Chapter>[];
     for (var i = 0; i < chapterTexts.length; i++) {
+      _throwIfCancelled();
       final txtFile = File(
         '${chaptersDir.path}${Platform.pathSeparator}${i + 1}.txt',
       );
@@ -125,8 +159,41 @@ class TxtImporter {
       chapterList.add(
         Chapter(i + 1, txtFile.path, const [], title: '第 ${i + 1} 章'),
       );
+      if (chapterTexts.isNotEmpty) {
+        final fraction = (i + 1) / chapterTexts.length;
+        _reportProgress(
+          onProgress,
+          '生成章节',
+          25 + (fraction * 65).round(),
+          100,
+          '正在生成章节 (${i + 1}/${chapterTexts.length})',
+        );
+      }
     }
     return chapterList;
+  }
+
+  static void _throwIfCancelled() {
+    if (TransferManager.instance.isCancelRequested) {
+      throw const ImportCancelledException();
+    }
+  }
+
+  static void _reportProgress(
+    ImportProgressCallback? callback,
+    String stage,
+    int current,
+    int total,
+    String message,
+  ) {
+    callback?.call(
+      ImportProgress(
+        stage: stage,
+        current: current,
+        total: total,
+        message: message,
+      ),
+    );
   }
 
   /// 按段落拆章：

@@ -1,4 +1,5 @@
-﻿import 'dart:io';
+﻿import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'dart:ui' as ui;
 import 'dart:async';
@@ -9,6 +10,7 @@ import 'package:path/path.dart' as path;
 import '../models/comic_model.dart';
 import 'app_config.dart';
 import 'pdf_importer.dart';
+import 'transfer_manager.dart';
 
 typedef ImportProgressCallback = void Function(ImportProgress progress);
 
@@ -37,6 +39,8 @@ class ZipImporter {
     ImportProgressCallback? onProgress,
     String? filePath,
   }) async {
+    Directory? tempDir;
+    Directory? comicDir;
     try {
       _reportProgress(onProgress, '选择文件', 0, 100, '等待选择文件...');
 
@@ -59,11 +63,22 @@ class ZipImporter {
       final resolvedZipPath = zipPath!;
       String comicName = path.basenameWithoutExtension(resolvedZipPath);
 
-      // 检测压缩包内是否为 PDF 漫画（全是 PDF 时按"一个 PDF 一章"导入）
+      _throwIfCancelled();
+      // 仅读取 ZIP 中央目录判断是否纯 PDF 包，不把整个大文件读入内存
+      Archive? archiveInfo;
+      InputFileStream? zipInput;
       try {
-        final zipBytes = await File(resolvedZipPath).readAsBytes();
-        final archive = ZipDecoder().decodeBytes(zipBytes);
-        final pdfCount = archive.files
+        zipInput = InputFileStream(resolvedZipPath);
+        archiveInfo = ZipDecoder().decodeStream(zipInput, verify: false);
+      } catch (e) {
+        debugPrint('ZIP 内容检测失败（继续按普通漫画导入）: $e');
+      } finally {
+        try {
+          zipInput?.closeSync();
+        } catch (_) {}
+      }
+      if (archiveInfo != null) {
+        final pdfCount = archiveInfo.files
             .where(
               (f) =>
                   f.isFile &&
@@ -72,7 +87,7 @@ class ZipImporter {
             )
             .length;
         if (pdfCount > 0) {
-          final nonPdfFiles = archive.files
+          final nonPdfFiles = archiveInfo.files
               .where(
                 (f) =>
                     f.isFile &&
@@ -89,9 +104,6 @@ class ZipImporter {
             );
           }
         }
-      } catch (e) {
-        // archive 解析失败不影响正常 ZIP 漫画导入
-        debugPrint('ZIP 内容检测失败（继续按普通漫画导入）: $e');
       }
 
       for (var comic in existingComics) {
@@ -100,18 +112,8 @@ class ZipImporter {
         }
       }
 
-      Directory tempDir = Directory.systemTemp.createTempSync('comic_');
-
+      _throwIfCancelled();
       _reportProgress(onProgress, '解压文件', 10, 100, '正在解压文件（大文件可能需要几分钟）...');
-
-      await _extractZipWithSystemCommand(
-        resolvedZipPath,
-        tempDir.path,
-        onProgress,
-      );
-
-      _reportProgress(onProgress, '准备目录', 30, 100, '正在准备存储目录...');
-
       Directory appDocDir = await getApplicationDocumentsDirectory();
       Directory comicsDir = Directory(
         '${appDocDir.path}${Platform.pathSeparator}comics',
@@ -119,18 +121,32 @@ class ZipImporter {
       if (!comicsDir.existsSync()) {
         comicsDir.createSync(recursive: true);
       }
+      tempDir = Directory(
+        '${comicsDir.path}${Platform.pathSeparator}.importing_${DateTime.now().microsecondsSinceEpoch}',
+      );
+      tempDir.createSync(recursive: true);
+      await extractArchiveToDirectory(
+        resolvedZipPath,
+        tempDir,
+        onProgress: onProgress,
+        progressStart: 10,
+        progressEnd: 30,
+        totalEntries: archiveInfo?.files.length,
+      );
+      _throwIfCancelled();
+      _reportProgress(onProgress, '准备目录', 30, 100, '正在准备存储目录...');
 
-      Directory comicDir = Directory(
+      final targetComicDir = Directory(
         '${comicsDir.path}${Platform.pathSeparator}$comicName',
       );
-      if (comicDir.existsSync()) {
-        comicDir.deleteSync(recursive: true);
+      if (targetComicDir.existsSync()) {
+        targetComicDir.deleteSync(recursive: true);
       }
-      comicDir.createSync(recursive: true);
+      tempDir.renameSync(targetComicDir.path);
+      tempDir = null;
+      comicDir = targetComicDir;
 
-      _copyDirectories(tempDir, comicDir);
-
-      _reportProgress(onProgress, '扫描章节', 40, 100, '正在扫描章节...');
+      _reportProgress(onProgress, '扫描章节', 35, 100, '正在扫描章节...');
 
       List<Chapter> chapters = [];
       String? coverImagePath;
@@ -169,6 +185,7 @@ class ZipImporter {
       int processedChapters = 0;
 
       for (int idx = 0; idx < allChapterDirs.length; idx++) {
+        _throwIfCancelled();
         Directory chapterDir = allChapterDirs[idx];
         int chapterNumber = idx + 1;
 
@@ -191,10 +208,7 @@ class ZipImporter {
         processedChapters++;
       }
 
-      _reportProgress(onProgress, '清理临时文件', 95, 100, '正在清理临时文件...');
-
-      tempDir.deleteSync(recursive: true);
-
+      _throwIfCancelled();
       _reportProgress(onProgress, '完成', 100, 100, '导入完成');
 
       Comic comic = Comic(
@@ -204,7 +218,29 @@ class ZipImporter {
         coverImagePath: coverImagePath,
       );
       return comic;
+    } on ImportCancelledException {
+      try {
+        if (tempDir != null && tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      } catch (_) {}
+      try {
+        if (comicDir != null && comicDir.existsSync()) {
+          comicDir.deleteSync(recursive: true);
+        }
+      } catch (_) {}
+      rethrow;
     } catch (e) {
+      try {
+        if (tempDir != null && tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      } catch (_) {}
+      try {
+        if (comicDir != null && comicDir.existsSync()) {
+          comicDir.deleteSync(recursive: true);
+        }
+      } catch (_) {}
       throw Exception('导入失败: $e');
     }
   }
@@ -284,15 +320,19 @@ class ZipImporter {
       final importMode = config.importMode;
 
       for (int i = 0; i < imagePaths.length; i++) {
+        _throwIfCancelled();
         String sourceImagePath = imagePaths[i];
 
-        int progress = 40 + (processedChapters * 50 ~/ totalChapters);
+        final chapterFraction = totalImages > 0
+            ? (processedChapters + (i / totalImages)) / totalChapters
+            : processedChapters / totalChapters;
+        final progress = (40 + chapterFraction * 55).round();
         _reportProgress(
           onProgress,
           '处理图片',
-          progress.clamp(40, 90),
+          progress.clamp(40, 95),
           100,
-          '正在处理第 $chapterNumber 章图片 ($i/$totalImages)',
+          '正在处理第 $chapterNumber 章图片 (${i + 1}/$totalImages)',
         );
 
         if (importMode == ImportMode.progressive && chapterIndex >= 10) {
@@ -302,6 +342,8 @@ class ZipImporter {
           images.add(ComicImage(sourceImagePath, width, height, i));
         }
       }
+    } on ImportCancelledException {
+      rethrow;
     } catch (e) {
       debugPrint('处理章节失败: $e');
     }
@@ -340,39 +382,150 @@ class ZipImporter {
     }
   }
 
-  static Future<void> _extractZipWithSystemCommand(
-    String zipPath,
-    String targetPath,
+  static void _throwIfCancelled() {
+    if (TransferManager.instance.isCancelRequested) {
+      throw const ImportCancelledException();
+    }
+  }
+
+  static Future<int> _countArchiveEntries(String archivePath) async {
+    InputFileStream? input;
+    try {
+      input = InputFileStream(archivePath);
+      final archive = ZipDecoder().decodeStream(input, verify: false);
+      return archive.files.length;
+    } catch (_) {
+      return 0;
+    } finally {
+      try {
+        input?.closeSync();
+      } catch (_) {}
+    }
+  }
+
+  /// 流式解压 ZIP 到目标目录（不把整个压缩包读入内存），
+  /// 支持大文件进度上报与用户主动停止。
+  static Future<void> extractArchiveToDirectory(
+    String archivePath,
+    Directory targetDir, {
     ImportProgressCallback? onProgress,
-  ) async {
-    ProcessResult result;
+    int progressStart = 10,
+    int progressEnd = 30,
+    int? totalEntries,
+  }) async {
+    _throwIfCancelled();
+    if (!targetDir.existsSync()) targetDir.createSync(recursive: true);
+    final total = totalEntries != null && totalEntries > 0
+        ? totalEntries
+        : await _countArchiveEntries(archivePath);
+    final stopwatch = Stopwatch()..start();
 
-    if (Platform.isAndroid) {
-      result = await Process.run('unzip', [
-        '-o',
-        zipPath,
-        '-d',
-        targetPath,
-      ], runInShell: true);
-    } else if (Platform.isWindows) {
-      result = await Process.run('powershell', [
-        '-Command',
-        'Expand-Archive -Path "$zipPath" -DestinationPath "$targetPath" -Force',
-      ], runInShell: true);
-    } else {
-      result = await Process.run('unzip', [
-        '-o',
-        zipPath,
-        '-d',
-        targetPath,
-      ], runInShell: true);
+    void report(double fraction, String message) {
+      final clamped = fraction.clamp(0.0, 1.0);
+      final current = progressStart +
+          ((progressEnd - progressStart) * clamped).round();
+      _reportProgress(
+        onProgress,
+        '解压文件',
+        current.clamp(progressStart, progressEnd),
+        100,
+        message,
+      );
     }
 
-    if (result.exitCode != 0) {
-      throw Exception('解压失败: ${result.stderr}');
+    report(0, '正在解压文件（大文件可能需要几分钟）...');
+    Process process;
+    try {
+      if (Platform.isWindows) {
+        process = await Process.start('powershell', [
+          '-NoProfile',
+          '-Command',
+          'Expand-Archive -LiteralPath "$archivePath" -DestinationPath "${targetDir.path}" -Force',
+        ]);
+      } else {
+        process = await Process.start('unzip', [
+          '-o',
+          archivePath,
+          '-d',
+          targetDir.path,
+        ]);
+      }
+    } on ProcessException catch (e) {
+      throw Exception('系统解压工具不可用: ${e.message}');
     }
 
-    _reportProgress(onProgress, '解压文件', 30, 100, '解压完成');
+    var extracted = 0;
+    var cancelled = false;
+    final timer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (TransferManager.instance.isCancelRequested) {
+        if (!cancelled) {
+          cancelled = true;
+          process.kill();
+        }
+        return;
+      }
+      if (cancelled) return;
+      final seconds = stopwatch.elapsedMilliseconds / 1000.0;
+      if (total > 0) {
+        var fraction = (extracted / total).clamp(0.0, 0.95);
+        // 有些平台的 unzip 不输出可统计行：超过 2 秒仍无计数时按时间平滑推进
+        if (extracted == 0 && seconds > 2) {
+          fraction = (1 - 1 / (1 + seconds / 30)).clamp(0.0, 0.8);
+        }
+        report(
+          fraction.toDouble(),
+          '正在解压文件 (${extracted.clamp(0, total)}/$total)，已用 ${stopwatch.elapsed.inSeconds}s',
+        );
+      } else {
+        // 无法获得条目数时按时间平滑推进，避免看起来卡死
+        final fraction = (1 - 1 / (1 + seconds / 10)).clamp(0.0, 0.9);
+        report(
+          fraction.toDouble(),
+          '正在解压大文件… 已处理 $extracted 项，已用 ${stopwatch.elapsed.inSeconds}s',
+        );
+      }
+    });
+
+    try {
+      final stdoutDone = process.stdout
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen((line) {
+            if (TransferManager.instance.isCancelRequested) {
+              if (!cancelled) {
+                cancelled = true;
+                process.kill();
+              }
+              return;
+            }
+            final lower = line.toLowerCase();
+            if (lower.contains('inflating:') ||
+                lower.contains('extracting:') ||
+                lower.contains('creating:')) {
+              extracted++;
+              if (total > 0) {
+                report(
+                  (extracted / total).clamp(0.0, 0.95),
+                  '正在解压文件 (${extracted.clamp(0, total)}/$total)，已用 ${stopwatch.elapsed.inSeconds}s',
+                );
+              }
+            }
+          })
+          .asFuture<void>();
+      final stderrText = await process.stderr.transform(utf8.decoder).join();
+      await stdoutDone;
+      final exitCode = await process.exitCode;
+      if (cancelled || TransferManager.instance.isCancelRequested) {
+        throw const ImportCancelledException();
+      }
+      if (exitCode != 0) {
+        throw Exception('解压失败: $stderrText');
+      }
+      report(1.0, '解压完成');
+    } finally {
+      timer.cancel();
+      stopwatch.stop();
+    }
   }
 
   static void _reportProgress(
@@ -458,20 +611,4 @@ class ZipImporter {
     return RegExp(r'\d+|\D+').allMatches(name).map((m) => m.group(0)!).toList();
   }
 
-  static void _copyDirectories(Directory source, Directory target) {
-    if (!target.existsSync()) {
-      target.createSync(recursive: true);
-    }
-
-    for (var entity in source.listSync()) {
-      String name = path.basename(entity.path);
-      String newPath = '${target.path}${Platform.pathSeparator}$name';
-
-      if (entity is Directory) {
-        _copyDirectories(entity, Directory(newPath));
-      } else if (entity is File) {
-        entity.copySync(newPath);
-      }
-    }
-  }
 }
