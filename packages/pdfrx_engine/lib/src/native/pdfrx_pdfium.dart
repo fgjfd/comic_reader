@@ -1082,34 +1082,91 @@ class _PdfDocumentPdfium extends PdfDocument {
     T? data,
     Duration loadUnitDuration = const Duration(milliseconds: 250),
   }) async {
+    // Patched: 后台快速分批读取页面尺寸（只查页面字典，不加载页面内容）。
+    // 旧实现每批都会复制并重建全部占位页（超大文档 O(N²) 且占用大量内存）。
+    const batchSize = 256;
     for (;;) {
       if (isDisposed) return;
-
       final firstUnloadedPageIndex = _pages.indexWhere((p) => !p.isLoaded);
       if (firstUnloadedPageIndex == -1) {
-        // All pages are already loaded
-        return;
-      }
-
-      final loaded = await _loadPagesInLimitedTime(
-        pagesLoadedSoFar: _pages.sublist(0, firstUnloadedPageIndex).toList(),
-        timeout: loadUnitDuration,
-      );
-      if (isDisposed) return;
-      pages = loaded.pages;
-
-      if (onPageLoadProgress != null) {
-        final result = await onPageLoadProgress(loaded.pageCountLoadedTotal, loaded.pages.length, data);
-        if (result == false) {
-          // If the callback returns false, stop loading pages
-          return;
-        }
-      }
-      if (loaded.pageCountLoadedTotal == loaded.pages.length) {
         _notifyDocumentLoadComplete();
         return;
       }
-      if (isDisposed) {
+      final endIndex = min(_pages.length, firstUnloadedPageIndex + batchSize);
+      final results = await BackgroundWorker.computeWithArena(
+        (arena, params) {
+          final doc = pdfium_bindings.FPDF_DOCUMENT.fromAddress(params.docAddress);
+          final pageCount = pdfium.FPDF_GetPageCount(doc);
+          final end = min(params.endIndex, pageCount);
+          final size = arena<pdfium_bindings.FS_SIZEF>();
+          final loaded = <({int index, double width, double height, int rotation, double bbLeft, double bbBottom})>[];
+          for (var i = params.startIndex; i < end; i++) {
+            if (pdfium.FPDF_GetPageSizeByIndexF(doc, i, size) != 0) {
+              loaded.add((
+                index: i,
+                width: size.ref.width,
+                height: size.ref.height,
+                rotation: 0,
+                bbLeft: 0,
+                bbBottom: 0,
+              ));
+            } else {
+              final page = pdfium.FPDF_LoadPage(doc, i);
+              if (page == nullptr) continue;
+              try {
+                final rect = arena<pdfium_bindings.FS_RECTF>();
+                pdfium.FPDF_GetPageBoundingBox(page, rect);
+                loaded.add((
+                  index: i,
+                  width: pdfium.FPDF_GetPageWidthF(page),
+                  height: pdfium.FPDF_GetPageHeightF(page),
+                  rotation: pdfium.FPDFPage_GetRotation(page),
+                  bbLeft: rect.ref.left.toDouble(),
+                  bbBottom: rect.ref.bottom.toDouble(),
+                ));
+              } finally {
+                pdfium.FPDF_ClosePage(page);
+              }
+            }
+          }
+          return loaded;
+        },
+        (
+          docAddress: document.address,
+          startIndex: firstUnloadedPageIndex,
+          endIndex: endIndex,
+        ),
+      );
+      if (isDisposed) return;
+      final newPages = [..._pages];
+      for (final item in results) {
+        if (item.index < 0 || item.index >= newPages.length) continue;
+        newPages[item.index] = _PdfPagePdfium._(
+          document: this,
+          pageNumber: item.index + 1,
+          width: item.width,
+          height: item.height,
+          rotation: PdfPageRotation.values[item.rotation],
+          bbLeft: item.bbLeft,
+          bbBottom: item.bbBottom,
+          isLoaded: true,
+        );
+      }
+      pages = newPages;
+      var loadedCount = 0;
+      for (final page in newPages) {
+        if (page.isLoaded) loadedCount++;
+      }
+      if (onPageLoadProgress != null) {
+        final result = await onPageLoadProgress(
+          loadedCount,
+          newPages.length,
+          data,
+        );
+        if (result == false) return;
+      }
+      if (loadedCount == newPages.length) {
+        _notifyDocumentLoadComplete();
         return;
       }
     }
@@ -1137,23 +1194,56 @@ class _PdfDocumentPdfium extends PdfDocument {
               : min(pageCount, params.pagesCountLoadedSoFar + params.maxPageCountToLoadAdditionally!);
           final t = params.timeoutUs != null ? (Stopwatch()..start()) : null;
           final pages = <({double width, double height, int rotation, double bbLeft, double bbBottom})>[];
-          for (var i = params.pagesCountLoadedSoFar; i < end; i++) {
-            final page = pdfium.FPDF_LoadPage(doc, i);
-            try {
-              final rect = arena<pdfium_bindings.FS_RECTF>();
-              pdfium.FPDF_GetPageBoundingBox(page, rect);
-              pages.add((
-                width: pdfium.FPDF_GetPageWidthF(page),
-                height: pdfium.FPDF_GetPageHeightF(page),
-                rotation: pdfium.FPDFPage_GetRotation(page),
-                bbLeft: rect.ref.left.toDouble(),
-                bbBottom: rect.ref.bottom.toDouble(),
-              ));
-            } finally {
-              pdfium.FPDF_ClosePage(page);
+          if (params.useFastSizeLookup) {
+            // 只读取页面字典尺寸，不加载页面内容：对 3 万页超大 PDF 可在毫秒级完成，
+            // 且不会像逐页 FPDF_LoadPage 那样累积数 GB 原生内存。
+            final size = arena<pdfium_bindings.FS_SIZEF>();
+            for (var i = params.pagesCountLoadedSoFar; i < end; i++) {
+              if (pdfium.FPDF_GetPageSizeByIndexF(doc, i, size) != 0) {
+                pages.add((
+                  width: size.ref.width,
+                  height: size.ref.height,
+                  rotation: 0,
+                  bbLeft: 0,
+                  bbBottom: 0,
+                ));
+              } else {
+                final page = pdfium.FPDF_LoadPage(doc, i);
+                if (page == nullptr) continue;
+                try {
+                  final rect = arena<pdfium_bindings.FS_RECTF>();
+                  pdfium.FPDF_GetPageBoundingBox(page, rect);
+                  pages.add((
+                    width: pdfium.FPDF_GetPageWidthF(page),
+                    height: pdfium.FPDF_GetPageHeightF(page),
+                    rotation: pdfium.FPDFPage_GetRotation(page),
+                    bbLeft: rect.ref.left.toDouble(),
+                    bbBottom: rect.ref.bottom.toDouble(),
+                  ));
+                } finally {
+                  pdfium.FPDF_ClosePage(page);
+                }
+              }
             }
-            if (t != null && t.elapsedMicroseconds > params.timeoutUs!) {
-              break;
+          } else {
+            for (var i = params.pagesCountLoadedSoFar; i < end; i++) {
+              final page = pdfium.FPDF_LoadPage(doc, i);
+              try {
+                final rect = arena<pdfium_bindings.FS_RECTF>();
+                pdfium.FPDF_GetPageBoundingBox(page, rect);
+                pages.add((
+                  width: pdfium.FPDF_GetPageWidthF(page),
+                  height: pdfium.FPDF_GetPageHeightF(page),
+                  rotation: pdfium.FPDFPage_GetRotation(page),
+                  bbLeft: rect.ref.left.toDouble(),
+                  bbBottom: rect.ref.bottom.toDouble(),
+                ));
+              } finally {
+                pdfium.FPDF_ClosePage(page);
+              }
+              if (t != null && t.elapsedMicroseconds > params.timeoutUs!) {
+                break;
+              }
             }
           }
           return (pages: pages, totalPageCount: pageCount);
@@ -1163,6 +1253,7 @@ class _PdfDocumentPdfium extends PdfDocument {
           pagesCountLoadedSoFar: pagesLoadedSoFar.length,
           maxPageCountToLoadAdditionally: maxPageCountToLoadAdditionally,
           timeoutUs: timeout?.inMicroseconds,
+          useFastSizeLookup: timeout == null && maxPageCountToLoadAdditionally == null,
         ),
       );
 

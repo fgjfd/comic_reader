@@ -351,7 +351,7 @@ class PdfImporter {
     try {
       _throwIfCancelled();
       _reportProgress(onProgress, '渲染', 90, 100, '正在读取封面...');
-      doc = await PdfDocument.openFile(pdfPath);
+      doc = await PdfDocument.openFile(pdfPath, useProgressiveLoading: true);
       _throwIfCancelled();
       if (doc.pages.isEmpty) return null;
 

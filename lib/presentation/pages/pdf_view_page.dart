@@ -2,12 +2,14 @@
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:pdfrx/pdfrx.dart';
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import '../../core/utils/pdf_password_cache.dart';
 import '../../core/utils/reader_scroll_physics.dart';
 import '../../core/models/comic_model.dart';
 import '../../core/utils/comic_manager.dart';
 import '../../core/utils/app_config.dart';
 import '../../core/utils/bookmark_manager.dart';
+import '../../core/utils/bookmark_position.dart';
 import '../../core/themes/theme_controller.dart';
 import '../../core/utils/haptics.dart';
 
@@ -46,11 +48,21 @@ class PdfViewPage extends StatefulWidget {
   /// 鍒濆婊氬姩鐧惧垎姣旓紙0-100锛夛紝鐢ㄤ簬涔︾瀹氫綅
   final int initialScrollPercent;
 
+  /// 精确滚动比例（0.0-1.0，旧版 PDF 书签兼容用）
+  final double initialScrollFraction;
+
+  /// 精准定位：PDF 页码（0-based）与页内归一化位置（0.0 顶部 ~ 1.0 底部）
+  final int? initialPageIndex;
+  final double initialPageOffset;
+
   const PdfViewPage({
     super.key,
     required this.comic,
     this.initialChapterIndex = 0,
     this.initialScrollPercent = 0,
+    this.initialScrollFraction = -1.0,
+    this.initialPageIndex,
+    this.initialPageOffset = 0.0,
   });
 
   @override
@@ -63,9 +75,23 @@ class _PdfViewPageState extends State<PdfViewPage> {
   double _chapterSwipeDx = 0;
   final BookmarkManager _bookmarkManager = BookmarkManager();
 
-  final ScrollController _scrollController = ScrollController();
+  final ItemScrollController _itemScrollController = ItemScrollController();
+  final ItemPositionsListener _itemPositionsListener =
+      ItemPositionsListener.create();
+  final ScrollOffsetController _scrollOffsetController = ScrollOffsetController();
   Timer? _progressDebounce;
   List<Bookmark> _bookmarks = [];
+
+  /// 当前视口中心所在 PDF 页（0-based）与页内归一化位置
+  int _currentPdfPage = 0;
+  double _currentPdfPageOffset = 0.0;
+  PdfDocument? _pdfDocument;
+  int? _pdfPageCount;
+  bool _pendingRestoreInitial = false;
+  bool _restoreInitialRunning = false;
+  int? _pendingBookmarkPage;
+  double _pendingBookmarkOffset = 0.0;
+  bool _pendingJumpLastPage = false;
 
   /// 椤舵爮/搴曟爮鏄鹃殣鐘舵€侊細鐢?ValueNotifier 闅旂锛?  /// 鐐瑰嚮鍒囨崲鏃朵笉閲嶅缓 PDF 灞傦紝閬垮厤闂姩
   final ValueNotifier<bool> _showChrome = ValueNotifier(true);
@@ -84,45 +110,201 @@ class _PdfViewPageState extends State<PdfViewPage> {
       _chapters.length - 1,
     );
     _currentChapterNotifier.value = _currentChapterIndex;
-    _scrollController.addListener(_onScroll);
+    _itemPositionsListener.itemPositions.addListener(_onPdfPositionsChanged);
     _themeController.addListener(_onThemeChanged);
     _loadBookmarks();
 
-    // 涔︾瀹氫綅锛氱瓑 PDF 鎵撳紑骞跺姞杞介〉闈㈠悗婊氬姩鍒版寚瀹氱櫨鍒嗘瘮
-    if (widget.initialScrollPercent > 0) {
-      _restoreInitialScroll();
+    if (widget.initialPageIndex != null ||
+        widget.initialScrollFraction >= 0 ||
+        widget.initialScrollPercent > 0) {
+      _pendingRestoreInitial = true;
+      _tryRestoreInitialPosition();
     }
   }
 
-  /// 绛夊緟 PDF 鏂囨。灏辩华鍚庢粴鍔ㄥ埌鍒濆鐧惧垎姣斾綅缃?
-  Future<void> _restoreInitialScroll() async {
-    for (var i = 0; i < 20; i++) {
-      await Future.delayed(const Duration(milliseconds: 200));
+  double get _initialFraction {
+    if (widget.initialScrollFraction >= 0) {
+      return widget.initialScrollFraction.clamp(0.0, 1.0).toDouble();
+    }
+    return widget.initialScrollPercent.clamp(0, 100) / 100.0;
+  }
+
+  void _onPdfPositionsChanged() {
+    if (!mounted) return;
+    final positions = _itemPositionsListener.itemPositions.value;
+    if (positions.isEmpty) return;
+    ItemPosition? center;
+    double centerDist = 1e9;
+    for (final pos in positions) {
+      final mid = (pos.itemLeadingEdge + pos.itemTrailingEdge) / 2;
+      if (mid < 0 || mid > 1) continue;
+      final dist = (mid - 0.5).abs();
+      if (center == null || dist < centerDist) {
+        center = pos;
+        centerDist = dist;
+      }
+    }
+    if (center == null) return;
+    final count = _pdfPageCount;
+    final index = count != null && count > 0
+        ? center.index.clamp(0, count - 1)
+        : center.index;
+    final offset = bookmarkImageOffsetFromEdges(
+      center.itemLeadingEdge,
+      center.itemTrailingEdge,
+    );
+    final changed =
+        index != _currentPdfPage ||
+        (offset - _currentPdfPageOffset).abs() > 0.002;
+    _currentPdfPage = index;
+    _currentPdfPageOffset = offset;
+    if (changed) _scheduleProgressSave();
+  }
+
+  void _scheduleProgressSave() {
+    _progressDebounce?.cancel();
+    _progressDebounce = Timer(
+      const Duration(milliseconds: 800),
+      _saveProgress,
+    );
+  }
+
+  void _onDocumentOpened(PdfDocument document) {
+    _pdfDocument = document;
+    final pageCount = document.pages.length;
+    if (pageCount <= 0) return;
+    _pdfPageCount = pageCount;
+    if (_pendingJumpLastPage) {
+      _pendingJumpLastPage = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_jumpToPdfPageOffset(pageCount - 1, 0.0));
+      });
+      return;
+    }
+    if (_pendingBookmarkPage != null) {
+      final page = _pendingBookmarkPage!;
+      final offset = _pendingBookmarkOffset;
+      _pendingBookmarkPage = null;
+      _pendingBookmarkOffset = 0.0;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_jumpToPdfPageOffset(page, offset));
+      });
+      return;
+    }
+    if (_pendingRestoreInitial) {
+      _tryRestoreInitialPosition();
+    }
+  }
+
+  void _tryRestoreInitialPosition() {
+    if (!_pendingRestoreInitial || _restoreInitialRunning) return;
+    final pageCount = _pdfPageCount;
+    if (pageCount == null ||
+        pageCount <= 0 ||
+        !_itemScrollController.isAttached) {
+      Future.delayed(const Duration(milliseconds: 100), () {
+        if (mounted && _pendingRestoreInitial) _tryRestoreInitialPosition();
+      });
+      return;
+    }
+    _pendingRestoreInitial = false;
+    _restoreInitialRunning = true;
+    int page;
+    double offset;
+    if (widget.initialPageIndex != null) {
+      page = widget.initialPageIndex!.clamp(0, pageCount - 1);
+      offset = widget.initialPageOffset.clamp(0.0, 1.0).toDouble();
+    } else {
+      // 兼容旧版整本百分比/比例书签：换算到最近页顶部
+      final fraction = _initialFraction;
+      page = (fraction * (pageCount - 1)).round().clamp(0, pageCount - 1);
+      offset = 0.0;
+    }
+    unawaited(
+      _jumpToPdfPageOffset(page, offset).whenComplete(() {
+        _restoreInitialRunning = false;
+      }),
+    );
+  }
+
+  Future<void> _jumpToPdfPageOffset(int pageIndex, double offset) async {
+    final pageCount = _pdfPageCount;
+    if (pageCount == null || pageCount <= 0) return;
+    final target = pageIndex.clamp(0, pageCount - 1);
+    final within = offset.clamp(0.0, 1.0).toDouble();
+    for (var i = 0; i < 60; i++) {
       if (!mounted) return;
-      final pos = _scrollController.position;
-      if (pos.hasContentDimensions) {
-        final maxExtent = pos.maxScrollExtent;
-        if (maxExtent > 0) {
-          final target = maxExtent * widget.initialScrollPercent / 100.0;
-          _scrollController.jumpTo(target.clamp(0.0, maxExtent));
-          return;
+      if (_itemScrollController.isAttached) break;
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
+    if (!mounted || !_itemScrollController.isAttached) return;
+    final doc = _pdfDocument;
+    if (doc != null && !doc.pages[target].isLoaded) {
+      try {
+        await _ensurePdfPageLoaded(doc, target + 1);
+      } catch (_) {
+        return;
+      }
+      if (!mounted || !_itemScrollController.isAttached) return;
+    }
+    _itemScrollController.jumpTo(index: target, alignment: 0);
+    _currentPdfPage = target;
+    _currentPdfPageOffset = within;
+    _scheduleProgressSave();
+    if (within <= 1e-6) return;
+    ItemPosition? targetPosition;
+    for (var attempt = 0; attempt < 4 && targetPosition == null; attempt++) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      for (final pos in _itemPositionsListener.itemPositions.value) {
+        if (pos.index == target) {
+          targetPosition = pos;
+          break;
         }
       }
+    }
+    if (targetPosition == null || !mounted) return;
+    final desiredLeading = bookmarkRestoreLeading(
+      offset: within,
+      itemLeadingEdge: targetPosition.itemLeadingEdge,
+      itemTrailingEdge: targetPosition.itemTrailingEdge,
+    );
+    if (desiredLeading >= 0.0) {
+      _itemScrollController.jumpTo(
+        index: target,
+        alignment: desiredLeading.clamp(0.0, 1.0),
+      );
+      return;
+    }
+    final delta = bookmarkRestoreDelta(
+      offset: within,
+      itemLeadingEdge: targetPosition.itemLeadingEdge,
+      itemTrailingEdge: targetPosition.itemTrailingEdge,
+      viewportDimension: MediaQuery.sizeOf(context).height,
+    );
+    if (delta.abs() > 0.5) {
+      await _scrollOffsetController.animateScroll(
+        offset: delta,
+        duration: const Duration(milliseconds: 1),
+        curve: Curves.linear,
+      );
     }
   }
 
   @override
   void dispose() {
     _progressDebounce?.cancel();
-    _scrollController.removeListener(_onScroll);
+    _itemPositionsListener.itemPositions.removeListener(
+      _onPdfPositionsChanged,
+    );
     _themeController.removeListener(_onThemeChanged);
     _showChrome.dispose();
     _currentChapterNotifier.dispose();
-    _scrollController.dispose();
     super.dispose();
   }
 
-  /// 杩斿洖鍓嶇瓑寰呰繘搴?鑷姩涔︾淇濆瓨瀹屾垚锛岀‘淇濊鎯呴〉"鏈€杩戦槄璇?鍙婃椂鏇存柊
   Future<void> _onExit() async {
     await _saveProgress();
   }
@@ -131,69 +313,56 @@ class _PdfViewPageState extends State<PdfViewPage> {
     if (mounted) setState(() {});
   }
 
-  /// 鍒囨崲椤舵爮鏄鹃殣锛氬彧鏇存柊 notifier锛屼笉 setState锛圥DF 灞備笉閲嶅缓锛?
   void _toggleChrome() {
     _showChrome.value = !_showChrome.value;
   }
 
-  void _onScroll() {
-    _progressDebounce?.cancel();
-    _progressDebounce = Timer(const Duration(milliseconds: 800), _saveProgress);
-  }
-
-  /// 淇濆瓨杩涘害锛歝hapter 瀛樼珷鑺傚彿锛宨mage 瀛?0-100 婊氬姩鐧惧垎姣?
   Future<void> _saveProgress() async {
     if (!mounted) return;
-    // 鐐瑰嚮缈婚〉妯″紡涓嬫棤婊氬姩鎺у埗鍣紝浣跨敤鏈€杩戜竴娆￠〉鐮佺櫨鍒嗘瘮
-    if (!_scrollController.hasClients) {
-      if (_lastPagePercent != null) {
-        await _persistProgress(_lastPagePercent!);
-      }
-      return;
-    }
-    final pos = _scrollController.position;
-    if (!pos.hasContentDimensions) return;
-    final maxExtent = pos.maxScrollExtent;
-    final percent = maxExtent > 0
-        ? (pos.pixels / maxExtent * 100).round().clamp(0, 100)
-        : 0;
-    await _persistProgress(percent);
+    await _persistProgress();
   }
 
-  /// 点击翻页模式最近一次页码进度百分比（null = 尚未翻页）
-  int? _lastPagePercent;
-
-  /// 点击翻页页码变化时记录进度（延迟防抖保存）
   void _onTapPageChanged(int pageIndex, int pageCount) {
     if (pageCount <= 0) return;
-    _lastPagePercent = ((pageIndex + 1) / pageCount * 100).round().clamp(
-      0,
-      100,
-    );
-    _progressDebounce?.cancel();
-    _progressDebounce = Timer(const Duration(milliseconds: 800), _saveProgress);
+    _pdfPageCount = pageCount;
+    _currentPdfPage = pageIndex.clamp(0, pageCount - 1);
+    _currentPdfPageOffset = 0.0;
+    _scheduleProgressSave();
   }
 
-  Future<void> _persistProgress(int percent) async {
+  Future<void> _persistProgress() async {
+    final pageCount = _pdfPageCount;
+    final page = pageCount != null && pageCount > 0
+        ? _currentPdfPage.clamp(0, pageCount - 1)
+        : _currentPdfPage;
+    final offset = _currentPdfPageOffset.clamp(0.0, 1.0).toDouble();
+    final fraction = pageCount != null && pageCount > 0
+        ? ((page + offset) / pageCount).clamp(0.0, 1.0).toDouble()
+        : 0.0;
+    final percent = (fraction * 100).round().clamp(0, 100);
+    final chapterNumber = _chapters[_currentChapterIndex].number;
+    final label = '第 ${page + 1} 页 · ${(offset * 100).round()}%';
     await comicManager.saveReadingProgress(
       widget.comic.name,
-      _chapters[_currentChapterIndex].number,
+      chapterNumber,
       percent,
+      imageOffset: offset,
+      pageIndex: page,
     );
-    // 鍚屾淇濆瓨鑷姩涔︾锛堟渶杩戦槄璇伙級锛屼緵璇︽儏椤?鏈€杩戦槄璇?鏄剧ず
     await _bookmarkManager.saveBookmark(
       widget.comic.name,
       Bookmark(
-        chapterNumber: _chapters[_currentChapterIndex].number,
+        chapterNumber: chapterNumber,
         imagePosition: percent,
-        name: '最近阅读: 第 ${_chapters[_currentChapterIndex].number} 章 - $percent%',
+        imageOffset: offset,
+        pageIndex: page,
+        name: '最近阅读: 第 $chapterNumber 章 - $label',
         createdAt: DateTime.now(),
         isAuto: true,
       ),
     );
   }
 
-  /// 鍒囨崲绔犺妭锛歔scrollToEnd] 涓?true 鏃舵柊绔犺妭婊氬姩鍒板簳閮紙鐢ㄤ簬"涓婃粦鍒囦笂涓€绔?锛?
   void _goToChapter(int index, {bool scrollToEnd = false}) {
     if (index < 0 ||
         index >= _chapters.length ||
@@ -205,23 +374,13 @@ class _PdfViewPageState extends State<PdfViewPage> {
       _currentChapterIndex = index;
     });
     _currentChapterNotifier.value = index;
+    _currentPdfPage = 0;
+    _currentPdfPageOffset = 0.0;
+    _pdfPageCount = null;
+    _pendingBookmarkPage = null;
+    _pendingJumpLastPage = scrollToEnd;
     AppHaptics.selectionClick();
-    if (_scrollController.hasClients) {
-      _scrollController.jumpTo(0);
-    }
-    if (scrollToEnd) {
-      // 绛夋柊 PDF 鍔犺浇鍚庢粴鍔ㄥ埌搴曢儴
-      Future.delayed(const Duration(milliseconds: 300), () {
-        if (!mounted || !_scrollController.hasClients) return;
-        final pos = _scrollController.position;
-        if (pos.hasContentDimensions) {
-          _scrollController.jumpTo(pos.maxScrollExtent);
-        }
-      });
-    }
   }
-
-  // ---------------- 涔︾ ----------------
 
   Future<void> _loadBookmarks() async {
     final bookmarks = await _bookmarkManager.loadBookmarks(widget.comic.name);
@@ -232,23 +391,25 @@ class _PdfViewPageState extends State<PdfViewPage> {
     }
   }
 
-  /// 褰撳墠婊氬姩鐧惧垎姣旓紙0-100锛?
-  int get _currentScrollPercent {
-    final pos = _scrollController.position;
-    if (!pos.hasContentDimensions) return 0;
-    final maxExtent = pos.maxScrollExtent;
-    return maxExtent > 0
-        ? (pos.pixels / maxExtent * 100).round().clamp(0, 100)
-        : 0;
-  }
+
 
   /// 娣诲姞鎵嬪姩涔︾锛堣褰曞綋鍓嶇珷鑺?+ 婊氬姩鐧惧垎姣旓級
   Future<void> _addBookmark() async {
     final chapter = _chapters[_currentChapterIndex];
+    final pageCount = _pdfPageCount ?? 0;
+    final page = _currentPdfPage;
+    final offset = _currentPdfPageOffset.clamp(0.0, 1.0).toDouble();
+    final fraction = pageCount > 0
+        ? ((page + offset) / pageCount).clamp(0.0, 1.0).toDouble()
+        : 0.0;
+    final percent = (fraction * 100).round().clamp(0, 100);
     final bookmark = Bookmark(
       chapterNumber: chapter.number,
-      imagePosition: _currentScrollPercent,
-      name: '第 ${chapter.number} 章 · $_currentScrollPercent%',
+      imagePosition: percent,
+      imageOffset: offset,
+      pageIndex: page,
+      name:
+          '第 ${chapter.number} 章 · 第 ${page + 1} 页 · ${(offset * 100).round()}%',
       createdAt: DateTime.now(),
       isAuto: false,
     );
@@ -388,24 +549,31 @@ class _PdfViewPageState extends State<PdfViewPage> {
         break;
       }
     }
+    int targetPage = bookmark.pageIndex ?? 0;
+    double targetOffset = bookmark.imageOffset;
+    if (bookmark.pageIndex == null) {
+      final count = _pdfPageCount;
+      final fraction = bookmark.imageOffset > 0
+          ? bookmark.imageOffset
+          : bookmark.imagePosition / 100.0;
+      targetPage = count != null && count > 0
+          ? (fraction * (count - 1)).round().clamp(0, count - 1)
+          : 0;
+      targetOffset = 0.0;
+    }
     if (chapterIndex != _currentChapterIndex) {
       setState(() {
         _currentChapterIndex = chapterIndex;
       });
       _currentChapterNotifier.value = chapterIndex;
-      if (_scrollController.hasClients) {
-        _scrollController.jumpTo(0);
-      }
+      _currentPdfPage = 0;
+      _currentPdfPageOffset = 0.0;
+      _pdfPageCount = null;
+      _pendingBookmarkPage = targetPage;
+      _pendingBookmarkOffset = targetOffset;
+    } else {
+      unawaited(_jumpToPdfPageOffset(targetPage, targetOffset));
     }
-    // 绛夋柊 PDF 鍔犺浇鍚庢粴鍔ㄥ埌涔︾浣嶇疆
-    Future.delayed(const Duration(milliseconds: 400), () {
-      if (!mounted || !_scrollController.hasClients) return;
-      final pos = _scrollController.position;
-      if (pos.hasContentDimensions && bookmark.imagePosition > 0) {
-        final target = pos.maxScrollExtent * bookmark.imagePosition / 100.0;
-        _scrollController.jumpTo(target.clamp(0.0, pos.maxScrollExtent));
-      }
-    });
   }
 
   String _formatTime(DateTime t) {
@@ -581,7 +749,10 @@ class _PdfViewPageState extends State<PdfViewPage> {
                   color: c.scaffoldBackground,
                   child: _PdfListView(
                     chapter: _chapters[_currentChapterIndex],
-                    scrollController: _scrollController,
+                    itemScrollController: _itemScrollController,
+                    itemPositionsListener: _itemPositionsListener,
+                    scrollOffsetController: _scrollOffsetController,
+                    onDocumentOpened: _onDocumentOpened,
                     // 下一章路径（滚动接近底部时预加载，切章不卡顿）
                     nextPath: _currentChapterIndex < _chapters.length - 1
                         ? _chapters[_currentChapterIndex + 1].path
@@ -796,7 +967,10 @@ class _PdfViewPageState extends State<PdfViewPage> {
 class _PdfListView extends StatefulWidget {
   final Chapter chapter;
   final String? nextPath;
-  final ScrollController scrollController;
+  final ItemScrollController itemScrollController;
+  final ItemPositionsListener itemPositionsListener;
+  final ScrollOffsetController scrollOffsetController;
+  final ValueChanged<PdfDocument>? onDocumentOpened;
 
   /// 鐐瑰嚮缈婚〉妯″紡椤电爜鍙樺寲鍥炶皟锛堥〉鐮?-> 绔犺妭鍐呰繘搴︾櫨鍒嗘瘮锛?
   final void Function(int pageIndex, int pageCount)? onPageChanged;
@@ -807,7 +981,10 @@ class _PdfListView extends StatefulWidget {
 
   const _PdfListView({
     required this.chapter,
-    required this.scrollController,
+    required this.itemScrollController,
+    required this.itemPositionsListener,
+    required this.scrollOffsetController,
+    this.onDocumentOpened,
     this.nextPath,
     this.onPageChanged,
     this.onNextChapter,
@@ -820,6 +997,8 @@ class _PdfListView extends StatefulWidget {
 
 class _PdfListViewState extends State<_PdfListView> {
   StreamSubscription<PdfDocumentEvent>? _eventSubscription;
+  PdfDocument? _currentDocument;
+  PdfDocument? _notifiedDocument;
 
   /// 鐐瑰嚮缈婚〉妯″紡锛氬綋鍓嶉〉鐮佷笌椤甸潰鎬绘暟
   int _tapPageIndex = 0;
@@ -828,7 +1007,9 @@ class _PdfListViewState extends State<_PdfListView> {
   @override
   void initState() {
     super.initState();
-    widget.scrollController.addListener(_onScroll);
+    widget.itemPositionsListener.itemPositions.addListener(
+      _onPositionsChanged,
+    );
     _nextPath = widget.nextPath;
     _pageMode = AppConfig().pdfPageMode;
   }
@@ -837,7 +1018,9 @@ class _PdfListViewState extends State<_PdfListView> {
   void dispose() {
     _eventSubscription?.cancel();
     _tapPageController.dispose();
-    widget.scrollController.removeListener(_onScroll);
+    widget.itemPositionsListener.itemPositions.removeListener(
+      _onPositionsChanged,
+    );
     // 閲婃斁缂撳瓨鐨勬枃妗ｄ笌椤甸潰鍥惧儚
     _disposePageRenderCache();
     for (final doc in _docCache.values) {
@@ -856,16 +1039,19 @@ class _PdfListViewState extends State<_PdfListView> {
     _pageRenderCache.clear();
   }
 
-  void _onScroll() {
-    // 婊氬姩鎺ヨ繎搴曢儴鏃堕鍔犺浇涓嬩竴绔犳枃妗ｏ紝鍒囩珷鏃剁洿鎺ュ鐢紙闄嶄綆鍗￠】锛?    if (!widget.scrollController.hasClients) return;
-    final pos = widget.scrollController.position;
-    if (!pos.hasContentDimensions) return;
-    final pixels = pos.pixels;
-    final maxExtent = pos.maxScrollExtent;
-    if (maxExtent - pixels < 400 &&
-        _nextPath != null &&
-        _nextPath!.isNotEmpty) {
-      _preloadDoc(_nextPath!);
+  void _onPositionsChanged() {
+    final nextPath = _nextPath;
+    if (nextPath == null || nextPath.isEmpty) return;
+    final doc = _currentDocument;
+    if (doc == null) return;
+    final positions = widget.itemPositionsListener.itemPositions.value;
+    if (positions.isEmpty) return;
+    var maxIndex = 0;
+    for (final pos in positions) {
+      if (pos.index > maxIndex) maxIndex = pos.index;
+    }
+    if (maxIndex >= doc.pages.length - 3) {
+      _preloadDoc(nextPath);
     }
   }
 
@@ -1029,9 +1215,6 @@ class _PdfListViewState extends State<_PdfListView> {
       if (widget.nextPath != null && widget.nextPath!.isNotEmpty) {
         _preloadDoc(widget.nextPath!);
       }
-      if (widget.scrollController.hasClients) {
-        widget.scrollController.jumpTo(0);
-      }
     }
   }
 
@@ -1112,6 +1295,15 @@ class _PdfListViewState extends State<_PdfListView> {
             ),
           );
         }
+        _currentDocument = document;
+        if (!identical(_notifiedDocument, document)) {
+          _notifiedDocument = document;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              widget.onDocumentOpened?.call(document);
+            }
+          });
+        }
         if (_pageMode == 1) {
           // ---------- 鐐瑰嚮缈婚〉妯″紡锛氭瘡灞忎竴椤碉紝鐐瑰嚮宸﹀彸鍗婂尯缈婚〉 ----------
           return Stack(
@@ -1130,7 +1322,7 @@ class _PdfListViewState extends State<_PdfListView> {
                     document: document,
                     pageNumber: index + 1,
                     backgroundColor: c.scaffoldBackground,
-                    scrollController: widget.scrollController,
+                    scrollListenable: _tapPageController,
                     oversample: cfg.pdfOversample,
                     maxTileHeight: cfg.pdfTileHeight.toDouble(),
                     previewWidth: cfg.pdfPreviewWidth,
@@ -1206,28 +1398,24 @@ class _PdfListViewState extends State<_PdfListView> {
           );
         }
 
-        return ListView.builder(
-          controller: widget.scrollController,
+        return ScrollablePositionedList.builder(
+          key: ValueKey(widget.chapter.path),
+          itemScrollController: widget.itemScrollController,
+          itemPositionsListener: widget.itemPositionsListener,
+          scrollOffsetController: widget.scrollOffsetController,
           physics: defaultReaderPhysics(),
-          padding: EdgeInsets.zero,
-          // 闀挎枃妗ｏ紙鍑犵櫨涓婂崈椤碉級婊氬姩鎬ц兘浼樺寲
-          cacheExtent: 1200,
           itemCount: pageCount,
+          minCacheExtent: 1200,
           itemBuilder: (context, index) {
-            // 分块渲染：PDFium 原生渲染受 GPU 纹理上限限制，
-            // 超高页面（高度 >20000px）整页渲染会被降采样变模糊。
-            // 这里按视口按需渲染：低清预览立即显示，滚动时渲染可见区域
-            // 的高清分块；页面级共享缓存，滚动回看不重新渲染。
-            // 渲染参数（超采样/块高/预览宽）在偏好 → 阅读偏好 → PDF 渲染中调节。
             final cfg = AppConfig();
             return GestureDetector(
               behavior: HitTestBehavior.translucent,
               onDoubleTap: () => _openZoomView(document, index + 1),
               child: PdfTiledPageView(
                 document: document,
-                pageNumber: index + 1, // 1-based
+                pageNumber: index + 1,
                 backgroundColor: c.scaffoldBackground,
-                scrollController: widget.scrollController,
+                scrollListenable: widget.itemPositionsListener.itemPositions,
                 oversample: cfg.pdfOversample,
                 maxTileHeight: cfg.pdfTileHeight.toDouble(),
                 previewWidth: cfg.pdfPreviewWidth,
@@ -1254,8 +1442,8 @@ class PdfTiledPageView extends StatefulWidget {
   final int pageNumber; // 1-based
   final Color backgroundColor;
 
-  /// 外层滚动控制器（用于监听滚动位置，按需渲染视口内的块）
-  final ScrollController scrollController;
+  /// 滚动通知（用于监听滚动/翻页，按需渲染视口内的块）
+  final Listenable? scrollListenable;
 
   /// 超采样倍率：渲染像素 / 屏幕物理像素，1.0 即 1:1 清晰。
   /// 在偏好 → 阅读偏好 → PDF 渲染 中调节。
@@ -1292,7 +1480,7 @@ class PdfTiledPageView extends StatefulWidget {
     required this.document,
     required this.pageNumber,
     required this.backgroundColor,
-    required this.scrollController,
+    this.scrollListenable,
     this.oversample = 1.0,
     this.maxTileHeight = 4096,
     this.previewWidth = 480,
@@ -1326,12 +1514,13 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
 
   /// 当前并发渲染数（上限 = widget.renderConcurrency）
   int _activeRenders = 0;
+  int? _sizeLoadRequestId;
 
   /// 滚动方向预取：视口外前方多预渲染的块数（每块约一屏高）
   static const int _prefetchAhead = 3;
 
   /// 上次滚动位置（判断滚动方向用）
-  double _lastScrollPixels = 0;
+  double? _lastPageTop;
 
   /// 滚动停止定时器：停止滚动一段时间后渲染整页剩余块（空闲填充，滚动时不打扰）
   Timer? _scrollStopTimer;
@@ -1364,7 +1553,7 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
     } else {
       _scheduleInit();
     }
-    widget.scrollController.addListener(_onScroll);
+    widget.scrollListenable?.addListener(_onScroll);
   }
 
   @override
@@ -1468,9 +1657,9 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
         _scheduleInit();
       }
     }
-    if (oldWidget.scrollController != widget.scrollController) {
-      oldWidget.scrollController.removeListener(_onScroll);
-      widget.scrollController.addListener(_onScroll);
+    if (oldWidget.scrollListenable != widget.scrollListenable) {
+      oldWidget.scrollListenable?.removeListener(_onScroll);
+      widget.scrollListenable?.addListener(_onScroll);
     }
   }
 
@@ -1479,7 +1668,7 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
     _disposed = true;
     _requestId++;
     _scrollStopTimer?.cancel();
-    widget.scrollController.removeListener(_onScroll);
+    widget.scrollListenable?.removeListener(_onScroll);
     _disposeLocalImages();
     super.dispose();
   }
@@ -1499,26 +1688,26 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
 
   void _scheduleInit() {
     final requestId = ++_requestId;
+    _sizeLoadRequestId = null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_disposed || requestId != _requestId) return;
       _initRender(requestId);
     });
   }
 
+  ({double top, double bottom, double screenH})? _pageRect() {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return null;
+    final top = box.localToGlobal(Offset.zero).dy;
+    return (
+      top: top,
+      bottom: top + box.size.height,
+      screenH: MediaQuery.of(context).size.height,
+    );
+  }
+
   Future<void> _initRender(int requestId) async {
-    var page = widget.document.pages[widget.pageNumber - 1];
-    if (!page.isLoaded) {
-      try {
-        page = await _ensurePdfPageLoaded(
-          widget.document,
-          widget.pageNumber,
-        );
-      } catch (e) {
-        debugPrint('按需加载 PDF 页面失败: $e');
-        return;
-      }
-      if (_disposed || requestId != _requestId) return;
-    }
+    final page = widget.document.pages[widget.pageNumber - 1];
     final pointSize = Size(page.width.toDouble(), page.height.toDouble());
     final previousPointSize = _pagePointSize;
     final sizeChanged =
@@ -1547,8 +1736,6 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
 
     final renderSize = _calcRenderSize(pointSize);
     _renderSize = renderSize;
-
-    // 分块
     final tileCount = (renderSize.height / widget.maxTileHeight).ceil().clamp(
       1,
       500,
@@ -1557,7 +1744,34 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
     _tiles = List<ui.Image?>.filled(tileCount, null);
     if (mounted) setState(() {});
 
-    // 立即渲染低清预览（快速显示内容）
+    // 单块普通页面直接渲染整页高清块，避免“预览 + 高清”重复渲染两次；
+    // 超长页面才需要低清预览先行兜底。
+    final rect = _pageRect();
+    final nearViewport =
+        rect != null &&
+        rect.bottom > -200 &&
+        rect.top < rect.screenH + 200;
+    if (tileCount > 1 && nearViewport) {
+      await _renderPreview(requestId, pointSize);
+      if (_disposed || requestId != _requestId) return;
+    }
+
+    _onScroll();
+    // 缓存区内的下一页提前读取真实尺寸，避免翻到该页时先按占位比例渲染再重排。
+    final currentPage = widget.document.pages[widget.pageNumber - 1];
+    if (!currentPage.isLoaded && _sizeLoadRequestId != requestId) {
+      _sizeLoadRequestId = requestId;
+      unawaited(
+        Future<void>.delayed(const Duration(milliseconds: 16), () {
+          if (_disposed || requestId != _requestId) return;
+          unawaited(_loadRealPageSize(requestId));
+        }),
+      );
+    }
+  }
+
+  Future<void> _renderPreview(int requestId, Size pointSize) async {
+    final page = widget.document.pages[widget.pageNumber - 1];
     final previewHeight =
         (pointSize.height * widget.previewWidth / pointSize.width).ceil().clamp(
           1,
@@ -1585,9 +1799,42 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
         });
       }
     }
+  }
 
-    // 渲染视口内的高清块
-    _onScroll();
+  /// 异步加载真实页面尺寸（不阻塞首屏渲染）；尺寸变化时再重新布局和渲染。
+  Future<void> _loadRealPageSize(int requestId) async {
+    try {
+      final loaded = await _ensurePdfPageLoaded(
+        widget.document,
+        widget.pageNumber,
+      );
+      if (_disposed || requestId != _requestId) return;
+      final newSize = Size(loaded.width.toDouble(), loaded.height.toDouble());
+      final oldSize = _pagePointSize;
+      if (oldSize != null &&
+          (oldSize.width - newSize.width).abs() <= 0.01 &&
+          (oldSize.height - newSize.height).abs() <= 0.01) {
+        return;
+      }
+      _disposeLocalImages();
+      final cache = widget.sharedCache;
+      if (cache != null) {
+        final removed = cache.remove(widget.pageNumber);
+        if (removed != null) {
+          for (final img in removed) {
+            img?.dispose();
+          }
+        }
+      }
+      _pendingTiles.clear();
+      _pagePointSize = newSize;
+      _renderSize = null;
+      _tiles = null;
+      if (mounted) setState(() {});
+      _scheduleInit();
+    } catch (e) {
+      debugPrint('按需加载 PDF 页面失败: $e');
+    }
   }
 
   /// 滚动回调：渲染当前视口覆盖区域的分块 + 按滚动方向预取前方块
@@ -1619,12 +1866,21 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
     );
 
     // 判断滚动方向：向下滚动预取下方块，向上滚动预取上方块
-    double pixels = 0;
-    if (widget.scrollController.hasClients) {
-      pixels = widget.scrollController.position.pixels;
+    final scrollingDown = _lastPageTop == null || top <= _lastPageTop!;
+    _lastPageTop = top;
+
+    // 真实页面尺寸在后台加载，不阻塞首屏/翻页渲染；仅对进入视口的页面请求。
+    final page = widget.document.pages[widget.pageNumber - 1];
+    if (!page.isLoaded && _sizeLoadRequestId != _requestId) {
+      _sizeLoadRequestId = _requestId;
+      final rid = _requestId;
+      unawaited(
+        Future<void>.delayed(const Duration(milliseconds: 24), () {
+          if (_disposed || rid != _requestId) return;
+          unawaited(_loadRealPageSize(rid));
+        }),
+      );
     }
-    final scrollingDown = pixels >= _lastScrollPixels;
-    _lastScrollPixels = pixels;
 
     // 入队范围 = 可见块 + 滚动方向前方的预取块
     final from = scrollingDown
@@ -1649,6 +1905,8 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
   /// 滚动停止后：渲染整页尚未渲染的所有块（空闲填充，提升后续回看流畅度）
   void _renderRemainingTiles() {
     if (_disposed || _tiles == null) return;
+    final rect = _pageRect();
+    if (rect == null || rect.bottom <= 0 || rect.top >= rect.screenH) return;
     for (var i = 0; i < _tiles!.length; i++) {
       _requestTile(i);
     }
@@ -1893,7 +2151,7 @@ class _PdfPageZoomViewState extends State<_PdfPageZoomView> {
                     document: widget.document,
                     pageNumber: widget.pageNumber,
                     backgroundColor: widget.backgroundColor,
-                    scrollController: _scrollController,
+                    scrollListenable: _scrollController,
                     oversample: widget.oversample,
                     maxTileHeight: widget.maxTileHeight,
                     previewWidth: widget.previewWidth,

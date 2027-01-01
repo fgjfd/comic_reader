@@ -108,8 +108,15 @@ class _PdfDetailPageState extends State<PdfDetailPage> {
               ),
             ],
           ),
-          bookmarkSubtitle: (Bookmark b) =>
-              '第 ${b.chapterNumber} 章 - ${b.imagePosition}%',
+          bookmarkSubtitle: (Bookmark b) {
+            if (b.pageIndex != null) {
+              return '第 ${b.chapterNumber} 章 - 第 ${b.pageIndex! + 1} 页 · ${(b.imageOffset * 100).round()}%';
+            }
+            final fraction = b.imageOffset > 0
+                ? b.imageOffset
+                : b.imagePosition / 100.0;
+            return '第 ${b.chapterNumber} 章 - ${(fraction * 100).toStringAsFixed(1)}%';
+          },
           onBookmarkTap: (Bookmark b) => _gotoBookmark(b),
           onBookmarkDelete: (Bookmark b) async {
             await _deleteBookmark(b);
@@ -149,13 +156,24 @@ class _PdfDetailPageState extends State<PdfDetailPage> {
           comic: _comic,
           initialChapterIndex: chapterIndex,
           initialScrollPercent: bookmark.imagePosition,
+          initialScrollFraction: bookmark.imageOffset > 0
+              ? bookmark.imageOffset
+              : bookmark.imagePosition / 100.0,
+          initialPageIndex: bookmark.pageIndex,
+          initialPageOffset: bookmark.imageOffset,
         ),
       ),
     ).then((_) => _loadBookmarks());
   }
 
   /// 读取进度并进入阅读器
-  Future<void> _openReader(int chapterIndex, {int scrollPercent = 0}) async {
+  Future<void> _openReader(
+    int chapterIndex, {
+    int scrollPercent = 0,
+    double? scrollFraction,
+    int? pageIndex,
+    double pageOffset = 0.0,
+  }) async {
     if (!mounted) return;
     Navigator.push(
       context,
@@ -164,6 +182,9 @@ class _PdfDetailPageState extends State<PdfDetailPage> {
           comic: _comic,
           initialChapterIndex: chapterIndex,
           initialScrollPercent: scrollPercent,
+          initialScrollFraction: scrollFraction ?? -1.0,
+          initialPageIndex: pageIndex,
+          initialPageOffset: pageOffset,
         ),
       ),
     );
@@ -172,6 +193,9 @@ class _PdfDetailPageState extends State<PdfDetailPage> {
   Future<void> _continueReading() async {
     int chapterIndex = 0;
     int scrollPercent = 0;
+    double? scrollFraction;
+    int? pageIndex;
+    double pageOffset = 0.0;
     try {
       final progress = await comicManager.loadReadingProgress(_comic.name);
       if (progress != null) {
@@ -184,11 +208,28 @@ class _PdfDetailPageState extends State<PdfDetailPage> {
         }
         // image 字段对 PDF 存的是滚动百分比(0-100)
         scrollPercent = progress['image'] ?? 0;
+        final rawPage = progress['pageIndex'];
+        if (rawPage is num) {
+          pageIndex = rawPage.toInt();
+        }
+        final rawOffset = progress['imageOffset'];
+        if (rawOffset is num) {
+          pageOffset = rawOffset.toDouble().clamp(0.0, 1.0);
+          if (rawOffset > 0) {
+            scrollFraction = pageOffset;
+          }
+        }
       }
     } catch (e) {
       debugPrint('加载阅读进度失败: $e');
     }
-    await _openReader(chapterIndex, scrollPercent: scrollPercent);
+    await _openReader(
+      chapterIndex,
+      scrollPercent: scrollPercent,
+      scrollFraction: scrollFraction,
+      pageIndex: pageIndex,
+      pageOffset: pageOffset,
+    );
   }
 
   void _showChapterSelector() {
