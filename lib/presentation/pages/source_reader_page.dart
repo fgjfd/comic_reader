@@ -9,6 +9,7 @@ import '../../core/sources/source_cache.dart';
 import '../../core/themes/app_colors.dart';
 import '../../core/themes/theme_controller.dart';
 import '../../core/utils/app_config.dart';
+import '../../core/utils/bookmark_position.dart';
 import '../../core/utils/comic_image_filter.dart';
 import '../../core/utils/haptics.dart';
 import '../../core/utils/online_reading_manager.dart';
@@ -60,6 +61,8 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
   double _currentImageProgress = 0.0;
   int _pendingImageIndex = 0;
   double _pendingScrollProgress = 0.0;
+  final ScrollOffsetController _scrollOffsetController = ScrollOffsetController();
+  double _listViewportExtent = 0.0;
   bool _restoringPosition = false;
   bool _favorite = false;
   Timer? _saveTimer;
@@ -202,7 +205,7 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
       });
       if (images.isNotEmpty) {
         unawaited(_prefetchFirstPages(chapter.id, images));
-        _restorePositionWhenReady(targetIndex);
+        _restorePositionWhenReady(targetIndex, targetProgress);
         unawaited(_recordReading());
       }
     } catch (e) {
@@ -221,23 +224,77 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
     return ((index + within) / length).clamp(0.0, 1.0);
   }
 
-  /// 首帧布局完成后定位到上次阅读的图片（页首；页内精确位置由滚动继续微调）。
-  void _restorePositionWhenReady(int index, {int attempt = 0}) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+  /// 首帧布局完成后定位到上次阅读的图片，并按图片内归一化位置精准滚动。
+  void _restorePositionWhenReady(
+    int index,
+    double progress, {
+    int attempt = 0,
+  }) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || _loading || _images.isEmpty) return;
       if (!_itemScrollController.isAttached) {
         if (attempt < 8) {
-          _restorePositionWhenReady(index, attempt: attempt + 1);
+          _restorePositionWhenReady(index, progress, attempt: attempt + 1);
         } else {
           _restoringPosition = false;
         }
         return;
       }
       final target = index.clamp(0, _images.length - 1);
+      final clampedProgress = progress.clamp(0.0, 1.0).toDouble();
       _itemScrollController.jumpTo(index: target, alignment: 0);
       _currentImageIndex = target;
-      _currentImageProgress = 0.0;
-      _scrollProgress.value = _overallProgress(target, 0.0, _images.length);
+      if (clampedProgress > 1e-6 && _listViewportExtent > 0) {
+        ItemPosition? targetPosition;
+        for (
+          var attempt = 0;
+          attempt < 3 && targetPosition == null;
+          attempt++
+        ) {
+          await WidgetsBinding.instance.endOfFrame;
+          if (!mounted || _loading || _images.isEmpty) return;
+          for (final position in _itemPositionsListener.itemPositions.value) {
+            if (position.index == target) {
+              targetPosition = position;
+              break;
+            }
+          }
+        }
+        if (targetPosition != null) {
+          final desiredLeading = bookmarkRestoreLeading(
+            offset: clampedProgress,
+            itemLeadingEdge: targetPosition.itemLeadingEdge,
+            itemTrailingEdge: targetPosition.itemTrailingEdge,
+          );
+          if (desiredLeading >= 0.0) {
+            _itemScrollController.jumpTo(
+              index: target,
+              alignment: desiredLeading.clamp(0.0, 1.0),
+            );
+          } else {
+            final delta = bookmarkRestoreDelta(
+              offset: clampedProgress,
+              itemLeadingEdge: targetPosition.itemLeadingEdge,
+              itemTrailingEdge: targetPosition.itemTrailingEdge,
+              viewportDimension: _listViewportExtent,
+            );
+            if (delta.abs() > 0.5) {
+              await _scrollOffsetController.animateScroll(
+                offset: delta,
+                duration: const Duration(milliseconds: 1),
+                curve: Curves.linear,
+              );
+            }
+          }
+        }
+      }
+      _currentImageIndex = target;
+      _currentImageProgress = clampedProgress;
+      _scrollProgress.value = _overallProgress(
+        target,
+        clampedProgress,
+        _images.length,
+      );
       _restoringPosition = false;
     });
   }
@@ -260,12 +317,10 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
     }
     if (center == null) return;
     final index = center.index.clamp(0, _images.length - 1);
-    final span = center.itemTrailingEdge - center.itemLeadingEdge;
-    double within = 0.0;
-    if (span > 1.0) {
-      final denom = 1.0 - span;
-      within = (center.itemLeadingEdge / denom).clamp(0.0, 1.0);
-    }
+    final within = bookmarkImageOffsetFromEdges(
+      center.itemLeadingEdge,
+      center.itemTrailingEdge,
+    );
     final changed =
         index != _currentImageIndex ||
         (within - _currentImageProgress).abs() > 0.004;
@@ -619,12 +674,18 @@ class _SourceReaderPageState extends State<SourceReaderPage> {
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onTap: _toggleBars,
-      child: ScrollablePositionedList.builder(
-        itemScrollController: _itemScrollController,
-        itemPositionsListener: _itemPositionsListener,
-        physics: defaultReaderPhysics(),
-        itemCount: _images.length,
-        itemBuilder: (context, index) => _buildPageItem(index),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          _listViewportExtent = constraints.maxHeight;
+          return ScrollablePositionedList.builder(
+            itemScrollController: _itemScrollController,
+            itemPositionsListener: _itemPositionsListener,
+            scrollOffsetController: _scrollOffsetController,
+            physics: defaultReaderPhysics(),
+            itemCount: _images.length,
+            itemBuilder: (context, index) => _buildPageItem(index),
+          );
+        },
       ),
     );
   }

@@ -6,7 +6,16 @@ import 'package:path_provider/path_provider.dart';
 /// 书签数据模型
 class Bookmark {
   final int chapterNumber;
+
+  /// 漫画为图片下标；PDF/EPUB/TXT 仍沿用原有百分比语义。
   final int imagePosition;
+
+  /// 图片内归一化位置（0.0 顶部 ~ 1.0 底部），仅图片漫画使用，旧书签默认 0。
+  final double imageOffset;
+
+  /// PDF 等按页定位格式的 0-based 页索引；图片漫画/TXT/EPUB 为 null。
+  final int? pageIndex;
+
   final String name;
   final DateTime createdAt;
   final bool isAuto;
@@ -16,6 +25,8 @@ class Bookmark {
     required this.imagePosition,
     required this.name,
     required this.createdAt,
+    this.imageOffset = 0.0,
+    this.pageIndex,
     this.isAuto = false,
   });
 
@@ -23,6 +34,8 @@ class Bookmark {
     return {
       'chapterNumber': chapterNumber,
       'imagePosition': imagePosition,
+      'imageOffset': imageOffset,
+      'pageIndex': pageIndex,
       'name': name,
       'createdAt': createdAt.toIso8601String(),
       'isAuto': isAuto,
@@ -33,6 +46,13 @@ class Bookmark {
     return Bookmark(
       chapterNumber: json['chapterNumber'],
       imagePosition: json['imagePosition'],
+      imageOffset:
+          ((json['imageOffset'] as num?)?.toDouble() ?? 0.0)
+              .clamp(0.0, 1.0)
+              .toDouble(),
+      pageIndex: json['pageIndex'] is num
+          ? (json['pageIndex'] as num).toInt()
+          : null,
       name: json['name'],
       createdAt: DateTime.parse(json['createdAt']),
       isAuto: json['isAuto'] ?? false,
@@ -46,6 +66,8 @@ class Bookmark {
           runtimeType == other.runtimeType &&
           chapterNumber == other.chapterNumber &&
           imagePosition == other.imagePosition &&
+          (imageOffset - other.imageOffset).abs() < 1e-6 &&
+          pageIndex == other.pageIndex &&
           name == other.name &&
           isAuto == other.isAuto;
 
@@ -53,6 +75,8 @@ class Bookmark {
   int get hashCode =>
       chapterNumber.hashCode ^
       imagePosition.hashCode ^
+      (imageOffset * 1000).round().hashCode ^
+      pageIndex.hashCode ^
       name.hashCode ^
       isAuto.hashCode;
 }
@@ -98,6 +122,8 @@ class BookmarkManager {
     final latestBookmark = Bookmark(
       chapterNumber: bookmark.chapterNumber,
       imagePosition: bookmark.imagePosition,
+      imageOffset: bookmark.imageOffset,
+      pageIndex: bookmark.pageIndex,
       name: bookmark.name.isNotEmpty
           ? bookmark.name
           : '最近阅读: 第 ${bookmark.chapterNumber} 章',
@@ -121,6 +147,8 @@ class BookmarkManager {
       (b) =>
           b.chapterNumber == bookmark.chapterNumber &&
           b.imagePosition == bookmark.imagePosition &&
+          (b.imageOffset - bookmark.imageOffset).abs() < 0.01 &&
+          b.pageIndex == bookmark.pageIndex &&
           !b.isAuto,
     );
     existingBookmarks.add(bookmark);
@@ -151,6 +179,8 @@ class BookmarkManager {
         (b) =>
             b.chapterNumber == bookmark.chapterNumber &&
             b.imagePosition == bookmark.imagePosition &&
+            (b.imageOffset - bookmark.imageOffset).abs() < 0.01 &&
+            b.pageIndex == bookmark.pageIndex &&
             b.name == bookmark.name &&
             b.isAuto == bookmark.isAuto,
       );

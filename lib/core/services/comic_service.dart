@@ -193,8 +193,10 @@ class ComicService {
   static Future<void> saveReadingProgress(
     String comicName,
     int chapterNumber,
-    int imageIndex,
-  ) async {
+    int imageIndex, {
+    double imageOffset = 0.0,
+    int? pageIndex,
+  }) async {
     try {
       Directory appDocDir = await getApplicationDocumentsDirectory();
       String progressPath = '${appDocDir.path}/reading_progress.json';
@@ -216,6 +218,8 @@ class ComicService {
       progress[comicName] = {
         'chapter': chapterNumber,
         'image': imageIndex,
+        'imageOffset': imageOffset.clamp(0.0, 1.0),
+        if (pageIndex != null) 'pageIndex': pageIndex,
         'lastReadAt': DateTime.now().toIso8601String(),
         if (existingStatus != null) 'status': existingStatus,
       };
@@ -255,7 +259,9 @@ class ComicService {
     } catch (e) {}
   }
 
-  static Future<Map<String, int>?> loadReadingProgress(String comicName) async {
+  static Future<Map<String, dynamic>?> loadReadingProgress(
+    String comicName,
+  ) async {
     try {
       Directory appDocDir = await getApplicationDocumentsDirectory();
       String progressPath = '${appDocDir.path}/reading_progress.json';
@@ -269,6 +275,13 @@ class ComicService {
           return {
             'chapter': comicProgress['chapter'],
             'image': comicProgress['image'],
+            'imageOffset':
+                ((comicProgress['imageOffset'] as num?)?.toDouble() ?? 0.0)
+                    .clamp(0.0, 1.0)
+                    .toDouble(),
+            'pageIndex': comicProgress['pageIndex'] is num
+                ? (comicProgress['pageIndex'] as num).toInt()
+                : null,
           };
         }
       }

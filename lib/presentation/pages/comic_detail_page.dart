@@ -114,7 +114,7 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
             ],
           ),
           bookmarkSubtitle: (Bookmark b) =>
-              '第 ${b.chapterNumber} 章 - 图片 ${b.imagePosition + 1}',
+              '第 ${b.chapterNumber} 章 - 图片 ${b.imagePosition + 1} · ${(b.imageOffset * 100).round()}%',
           onBookmarkTap: (Bookmark b) => _gotoBookmark(b),
           onBookmarkDelete: (Bookmark b) async {
             await _deleteBookmark(b);
@@ -294,11 +294,13 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
     if (_comic.chapters.isEmpty) return;
     int chapterNumber = _comic.chapters.first.number;
     int imagePosition = 0;
+    double imageOffset = 0.0;
 
     final recentBookmark = BookmarkManager.getRecentBookmark(_bookmarks);
     if (recentBookmark != null) {
       chapterNumber = recentBookmark.chapterNumber;
       imagePosition = recentBookmark.imagePosition;
+      imageOffset = recentBookmark.imageOffset;
     }
 
     int chapterIndex = 0;
@@ -320,6 +322,7 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
           comic: _comic,
           initialChapterIndex: chapterIndex,
           initialImagePosition: imagePosition,
+          initialImageOffset: imageOffset,
         ),
       ),
     ).then((_) => _loadBookmarks());
@@ -345,6 +348,7 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
           comic: _comic,
           initialChapterIndex: chapterIndex,
           initialImagePosition: bookmark.imagePosition,
+          initialImageOffset: bookmark.imageOffset,
         ),
       ),
     ).then((_) => _loadBookmarks());

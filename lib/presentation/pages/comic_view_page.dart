@@ -11,6 +11,7 @@ import '../../core/utils/app_config.dart';
 import '../../core/utils/comic_image_filter.dart';
 import '../../core/utils/image_dimension_reader.dart';
 import '../../core/utils/bookmark_manager.dart';
+import '../../core/utils/bookmark_position.dart';
 import '../../core/themes/theme_controller.dart';
 import '../../core/models/comic_model.dart';
 import '../../core/utils/haptics.dart';
@@ -23,6 +24,9 @@ class ComicViewPage extends StatefulWidget {
   final int initialChapterIndex;
   final int initialImagePosition;
 
+  /// 图片内归一化位置（0.0 顶部 ~ 1.0 底部），用于书签/进度精准恢复。
+  final double initialImageOffset;
+
   const ComicViewPage({
     super.key,
     this.comicName,
@@ -31,6 +35,7 @@ class ComicViewPage extends StatefulWidget {
     this.comic,
     this.initialChapterIndex = 0,
     this.initialImagePosition = 0,
+    this.initialImageOffset = 0.0,
   });
 
   @override
@@ -48,6 +53,9 @@ class _ComicViewPageState extends State<ComicViewPage> {
   bool _showAppBar = true;
   int _currentChapterIndex = 0;
   int _currentImagePosition = 0;
+  double _currentImageOffset = 0.0;
+  final ScrollOffsetController _scrollOffsetController = ScrollOffsetController();
+  double _listViewportExtent = 0.0;
   bool _isFirstBuild = true;
   final Map<String, Size> _imageSizes = {};
 
@@ -80,6 +88,7 @@ class _ComicViewPageState extends State<ComicViewPage> {
   void _initializeData() {
     _currentChapterIndex = widget.initialChapterIndex;
     _currentImagePosition = widget.initialImagePosition;
+    _currentImageOffset = widget.initialImageOffset.clamp(0.0, 1.0).toDouble();
     _initImageList();
     final int initialGlobal = (_getGlobalImageIndex(
       widget.initialChapterIndex,
@@ -141,7 +150,10 @@ class _ComicViewPageState extends State<ComicViewPage> {
       final int globalIndex = _allImages.isEmpty
           ? 0
           : rawIndex.clamp(0, _allImages.length - 1);
-      _jumpToGlobalImage(globalIndex);
+      _jumpToGlobalImage(
+        globalIndex,
+        imageOffset: widget.initialImageOffset,
+      );
       _schedulePagedPrecache(globalIndex);
     });
   }
@@ -202,20 +214,62 @@ class _ComicViewPageState extends State<ComicViewPage> {
     return globalIndex - _chapterStartIndices[chapterIndex];
   }
 
-  void _scrollToIndex(int index) {
-    if (index < 0 || index >= _allImages.length) return;
-    _itemScrollController.scrollTo(
-      index: index,
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeInOut,
+  /// 竖向模式精确定位：先对齐图片顶部，再按图片内偏移滚动。
+  ///
+  /// 书签保存的是图片内归一化位置，回忆度到不同屏幕高度也能落在同一位置。
+  Future<void> _jumpToVerticalImagePosition(
+    int index,
+    double imageOffset,
+  ) async {
+    if (!mounted || index < 0 || index >= _allImages.length) return;
+    final offset = imageOffset.clamp(0.0, 1.0).toDouble();
+    _itemScrollController.jumpTo(index: index, alignment: 0);
+    // 旧书签没有图片内位置（offset=0），保持跳转到图片顶部
+    if (offset <= 1e-6) return;
+    if (_listViewportExtent <= 0) return;
+    ItemPosition? target;
+    for (var attempt = 0; attempt < 3 && target == null; attempt++) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      for (final item in _itemPositionsListener.itemPositions.value) {
+        if (item.index == index) {
+          target = item;
+          break;
+        }
+      }
+    }
+    if (target == null) return;
+    final desiredLeading = bookmarkRestoreLeading(
+      offset: offset,
+      itemLeadingEdge: target.itemLeadingEdge,
+      itemTrailingEdge: target.itemTrailingEdge,
+    );
+    if (desiredLeading >= 0.0) {
+      _itemScrollController.jumpTo(
+        index: index,
+        alignment: desiredLeading.clamp(0.0, 1.0),
+      );
+      return;
+    }
+    final delta = bookmarkRestoreDelta(
+      offset: offset,
+      itemLeadingEdge: target.itemLeadingEdge,
+      itemTrailingEdge: target.itemTrailingEdge,
+      viewportDimension: _listViewportExtent,
+    );
+    if (delta.abs() <= 0.5) return;
+    await _scrollOffsetController.animateScroll(
+      offset: delta,
+      duration: const Duration(milliseconds: 1),
+      curve: Curves.linear,
     );
   }
 
   /// 跳转到全局图片索引：竖向模式滚动列表，横向分页模式翻页
-  void _jumpToGlobalImage(int index) {
+  void _jumpToGlobalImage(int index, {double imageOffset = 0.0}) {
     if (!mounted || index < 0 || index >= _allImages.length) return;
     if (AppConfig().comicReadingMode == 0) {
-      _scrollToIndex(index);
+      unawaited(_jumpToVerticalImagePosition(index, imageOffset));
       return;
     }
     if (!_pageController.hasClients) return;
@@ -253,6 +307,7 @@ class _ComicViewPageState extends State<ComicViewPage> {
       setState(() {
         _currentChapterIndex = newChapterIndex;
         _currentImagePosition = newImagePosition;
+        _currentImageOffset = 0.0;
       });
       _scheduleAutoBookmark();
     } else if (scheduleBookmark) {
@@ -291,17 +346,28 @@ class _ComicViewPageState extends State<ComicViewPage> {
         currentIndex,
         newChapterIndex,
       );
+      final newOffset = bookmarkImageOffsetFromEdges(
+        position.itemLeadingEdge,
+        position.itemTrailingEdge,
+      );
+      final imageChanged =
+          newChapterIndex != _currentChapterIndex ||
+          newImagePosition != _currentImagePosition;
+      final offsetChanged = (newOffset - _currentImageOffset).abs() > 0.002;
 
-      if (newChapterIndex != _currentChapterIndex ||
-          newImagePosition != _currentImagePosition) {
+      if (imageChanged) {
         if (newChapterIndex != _currentChapterIndex) {
           AppHaptics.selectionClick();
         }
         setState(() {
           _currentChapterIndex = newChapterIndex;
           _currentImagePosition = newImagePosition;
+          _currentImageOffset = newOffset;
         });
         // 防抖保存：滑动停止 500ms 后写盘，避免每帧磁盘 IO 与并发乱序覆盖
+        _scheduleAutoBookmark();
+      } else if (offsetChanged) {
+        _currentImageOffset = newOffset;
         _scheduleAutoBookmark();
       }
     }
@@ -383,8 +449,9 @@ class _ComicViewPageState extends State<ComicViewPage> {
 
     try {
       int chapterNumber = widget.comic!.chapters[_currentChapterIndex].number;
+      final offsetPercent = (_currentImageOffset * 100).round();
       String defaultName =
-          '第 $chapterNumber 章 - 图片 ${_currentImagePosition + 1}';
+          '第 $chapterNumber 章 - 图片 ${_currentImagePosition + 1} · $offsetPercent%';
 
       String? bookmarkName = await _showBookmarkNameDialog(defaultName);
 
@@ -437,6 +504,7 @@ class _ComicViewPageState extends State<ComicViewPage> {
     final bookmark = Bookmark(
       chapterNumber: chapterNumber,
       imagePosition: _currentImagePosition,
+      imageOffset: _currentImageOffset,
       name: name,
       createdAt: DateTime.now(),
       isAuto: false,
@@ -487,15 +555,19 @@ class _ComicViewPageState extends State<ComicViewPage> {
 
     try {
       int chapterNumber = widget.comic!.chapters[_currentChapterIndex].number;
+      final offsetPercent = (_currentImageOffset * 100).round();
       await _comicManager.saveReadingProgress(
         widget.comicName!,
         chapterNumber,
         _currentImagePosition,
+        imageOffset: _currentImageOffset,
       );
       final autoBookmark = Bookmark(
         chapterNumber: chapterNumber,
         imagePosition: _currentImagePosition,
-        name: '最近阅读: 第 $chapterNumber 章 - 图片 ${_currentImagePosition + 1}',
+        imageOffset: _currentImageOffset,
+        name:
+            '最近阅读: 第 $chapterNumber 章 - 图片 ${_currentImagePosition + 1} · $offsetPercent%',
         createdAt: DateTime.now(),
         isAuto: true,
       );
@@ -853,9 +925,13 @@ class _ComicViewPageState extends State<ComicViewPage> {
                       }
                       return false;
                     },
-                    child: ScrollablePositionedList.builder(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        _listViewportExtent = constraints.maxHeight;
+                        return ScrollablePositionedList.builder(
                       itemScrollController: _itemScrollController,
                       itemPositionsListener: _itemPositionsListener,
+                      scrollOffsetController: _scrollOffsetController,
                       itemCount: _allImages.length,
                       addSemanticIndexes: false,
                       scrollDirection: Axis.vertical,
@@ -955,6 +1031,8 @@ class _ComicViewPageState extends State<ComicViewPage> {
                             ],
                           ),
                         );
+                      },
+                    );
                       },
                     ),
                   ),

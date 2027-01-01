@@ -321,13 +321,17 @@ class ComicManager {
   Future<void> saveReadingProgress(
     String comicName,
     int chapterNumber,
-    int imageIndex,
-  ) async {
+    int imageIndex, {
+    double imageOffset = 0.0,
+    int? pageIndex,
+  }) async {
     try {
       await ComicService.saveReadingProgress(
         comicName,
         chapterNumber,
         imageIndex,
+        imageOffset: imageOffset,
+        pageIndex: pageIndex,
       );
       _notifyLibraryChanged();
     } catch (e) {
@@ -342,7 +346,7 @@ class ComicManager {
     _notifyLibraryChanged();
   }
 
-  Future<Map<String, int>?> loadReadingProgress(String comicName) async {
+  Future<Map<String, dynamic>?> loadReadingProgress(String comicName) async {
     try {
       return await ComicService.loadReadingProgress(comicName);
     } catch (e) {
