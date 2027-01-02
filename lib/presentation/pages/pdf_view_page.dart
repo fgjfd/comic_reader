@@ -1,5 +1,6 @@
 ﻿import 'dart:async';
 import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
@@ -35,6 +36,92 @@ Future<PdfPage> _ensurePdfPageLoaded(
   await task;
   page = document.pages[pageNumber - 1];
   return page;
+}
+
+/// 全局单通道 PDF 渲染调度器：PDFium 原生 worker 实际单线程串行，
+/// 集中排队后可见页(urgent)可以插队到预取页之前，避免被预取任务阻塞。
+class _PdfRenderJob {
+  _PdfRenderJob({
+    required this.token,
+    required this.urgent,
+    required this.seq,
+    required this.task,
+  });
+
+  final PdfPageRenderCancellationToken token;
+  final int seq;
+  final Future<PdfImage?> Function() task;
+  bool urgent;
+  final Completer<PdfImage?> completer = Completer<PdfImage?>();
+}
+
+class _PdfRenderScheduler {
+  static final _PdfRenderScheduler instance = _PdfRenderScheduler._();
+  _PdfRenderScheduler._();
+
+  final List<_PdfRenderJob> _queue = [];
+  final Map<PdfPageRenderCancellationToken, _PdfRenderJob> _lookup = {};
+  bool _running = false;
+  int _nextSeq = 0;
+
+  Future<PdfImage?> schedule({
+    required bool urgent,
+    required PdfPageRenderCancellationToken token,
+    required Future<PdfImage?> Function() task,
+  }) {
+    if (token.isCanceled) return Future<PdfImage?>.value(null);
+    final job = _PdfRenderJob(
+      token: token,
+      urgent: urgent,
+      seq: _nextSeq++,
+      task: task,
+    );
+    _queue.add(job);
+    _lookup[token] = job;
+    _sort();
+    unawaited(_pump());
+    return job.completer.future;
+  }
+
+  void promote(PdfPageRenderCancellationToken? token) {
+    if (token == null) return;
+    final job = _lookup[token];
+    if (job == null || job.urgent) return;
+    job.urgent = true;
+    _sort();
+  }
+
+  void _sort() {
+    _queue.sort((a, b) {
+      if (a.urgent != b.urgent) return a.urgent ? -1 : 1;
+      return a.seq.compareTo(b.seq);
+    });
+  }
+
+  Future<void> _pump() async {
+    if (_running) return;
+    _running = true;
+    try {
+      while (_queue.isNotEmpty) {
+        final job = _queue.removeAt(0);
+        if (identical(_lookup[job.token], job)) {
+          _lookup.remove(job.token);
+        }
+        if (job.token.isCanceled) {
+          job.completer.complete(null);
+          continue;
+        }
+        try {
+          final result = await job.task();
+          job.completer.complete(result);
+        } catch (e, st) {
+          job.completer.completeError(e, st);
+        }
+      }
+    } finally {
+      _running = false;
+    }
+  }
 }
 
 /// PDF 婕敾闃呰椤?///
@@ -997,12 +1084,14 @@ class _PdfListView extends StatefulWidget {
 
 class _PdfListViewState extends State<_PdfListView> {
   StreamSubscription<PdfDocumentEvent>? _eventSubscription;
+  Orientation? _lastOrientation;
   PdfDocument? _currentDocument;
   PdfDocument? _notifiedDocument;
 
   /// 鐐瑰嚮缈婚〉妯″紡锛氬綋鍓嶉〉鐮佷笌椤甸潰鎬绘暟
   int _tapPageIndex = 0;
   final PageController _tapPageController = PageController();
+  final ValueNotifier<int> _currentPageNumber = ValueNotifier<int>(1);
 
   @override
   void initState() {
@@ -1015,12 +1104,24 @@ class _PdfListViewState extends State<_PdfListView> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final orientation = MediaQuery.orientationOf(context);
+    if (_lastOrientation != null && orientation != _lastOrientation) {
+      // 横竖屏切换后所有缓存分块分辨率失效，统一清理，避免页面状态销毁后写入旧方向缓存
+      _disposePageRenderCache();
+    }
+    _lastOrientation = orientation;
+  }
+
+  @override
   void dispose() {
     _eventSubscription?.cancel();
     _tapPageController.dispose();
     widget.itemPositionsListener.itemPositions.removeListener(
       _onPositionsChanged,
     );
+    _currentPageNumber.dispose();
     // 閲婃斁缂撳瓨鐨勬枃妗ｄ笌椤甸潰鍥惧儚
     _disposePageRenderCache();
     for (final doc in _docCache.values) {
@@ -1040,22 +1141,36 @@ class _PdfListViewState extends State<_PdfListView> {
   }
 
   void _onPositionsChanged() {
+    final positions = widget.itemPositionsListener.itemPositions.value;
+    if (positions.isEmpty) return;
+    ItemPosition? center;
+    double bestDist = 1e9;
+    var maxIndex = 0;
+    for (final pos in positions) {
+      if (pos.index > maxIndex) maxIndex = pos.index;
+      final mid = (pos.itemLeadingEdge + pos.itemTrailingEdge) / 2;
+      if (mid < 0 || mid > 1) continue;
+      final dist = (mid - 0.5).abs();
+      if (center == null || dist < bestDist) {
+        center = pos;
+        bestDist = dist;
+      }
+    }
+    if (center != null) {
+      final wanted = center.index + 1;
+      if (_currentPageNumber.value != wanted) {
+        _currentPageNumber.value = wanted;
+      }
+    }
     final nextPath = _nextPath;
     if (nextPath == null || nextPath.isEmpty) return;
     final doc = _currentDocument;
     if (doc == null) return;
-    final positions = widget.itemPositionsListener.itemPositions.value;
-    if (positions.isEmpty) return;
-    var maxIndex = 0;
-    for (final pos in positions) {
-      if (pos.index > maxIndex) maxIndex = pos.index;
-    }
     if (maxIndex >= doc.pages.length - 3) {
       _preloadDoc(nextPath);
     }
   }
 
-  /// 鏂囨。缂撳瓨锛歱ath -> 鎵撳紑鐨?PdfDocument锛堜繚鐣欐渶杩?3 涓級
   final Map<String, PdfDocument> _docCache = {};
 
   /// 椤甸潰娓叉煋缂撳瓨锛歱ageNumber -> 鍒嗗潡鍥惧儚
@@ -1115,6 +1230,15 @@ class _PdfListViewState extends State<_PdfListView> {
         return pwd; // null 表示用户取消
       },
     );
+    // 中等页数文档一次性用快速页尺寸接口读取所有页面宽高，避免滚动中逐页
+    // reloadPages 与渲染抢 worker，也避免占位比例不同导致页面高度跳变卡顿。
+    if (doc.pages.length <= 2000) {
+      try {
+        await doc.loadPagesProgressively();
+      } catch (e) {
+        debugPrint('预加载 PDF 页面尺寸失败: $e');
+      }
+    }
     _docCache[path] = doc;
     if (_docCache.length > 3) {
       final oldest = _docCache.keys.firstWhere(
@@ -1311,8 +1435,10 @@ class _PdfListViewState extends State<_PdfListView> {
               PageView.builder(
                 controller: _tapPageController,
                 itemCount: pageCount,
+                allowImplicitScrolling: true,
                 onPageChanged: (index) {
                   _tapPageIndex = index;
+                  _currentPageNumber.value = index + 1;
                   // 椤电爜鍙樺寲鏃堕€氱煡鐖剁骇淇濆瓨杩涘害锛堢櫨鍒嗘瘮 = 椤电爜/鎬婚〉鏁帮級
                   widget.onPageChanged?.call(index, pageCount);
                 },
@@ -1323,6 +1449,7 @@ class _PdfListViewState extends State<_PdfListView> {
                     pageNumber: index + 1,
                     backgroundColor: c.scaffoldBackground,
                     scrollListenable: _tapPageController,
+                    currentPageListenable: _currentPageNumber,
                     oversample: cfg.pdfOversample,
                     maxTileHeight: cfg.pdfTileHeight.toDouble(),
                     previewWidth: cfg.pdfPreviewWidth,
@@ -1405,7 +1532,7 @@ class _PdfListViewState extends State<_PdfListView> {
           scrollOffsetController: widget.scrollOffsetController,
           physics: defaultReaderPhysics(),
           itemCount: pageCount,
-          minCacheExtent: 1200,
+          minCacheExtent: 3200,
           itemBuilder: (context, index) {
             final cfg = AppConfig();
             return GestureDetector(
@@ -1416,6 +1543,7 @@ class _PdfListViewState extends State<_PdfListView> {
                 pageNumber: index + 1,
                 backgroundColor: c.scaffoldBackground,
                 scrollListenable: widget.itemPositionsListener.itemPositions,
+                currentPageListenable: _currentPageNumber,
                 oversample: cfg.pdfOversample,
                 maxTileHeight: cfg.pdfTileHeight.toDouble(),
                 previewWidth: cfg.pdfPreviewWidth,
@@ -1444,6 +1572,9 @@ class PdfTiledPageView extends StatefulWidget {
 
   /// 滚动通知（用于监听滚动/翻页，按需渲染视口内的块）
   final Listenable? scrollListenable;
+
+  /// 当前视口页（1-based），用于预渲染前后相邻页
+  final ValueListenable<int>? currentPageListenable;
 
   /// 超采样倍率：渲染像素 / 屏幕物理像素，1.0 即 1:1 清晰。
   /// 在偏好 → 阅读偏好 → PDF 渲染 中调节。
@@ -1481,6 +1612,7 @@ class PdfTiledPageView extends StatefulWidget {
     required this.pageNumber,
     required this.backgroundColor,
     this.scrollListenable,
+    this.currentPageListenable,
     this.oversample = 1.0,
     this.maxTileHeight = 4096,
     this.previewWidth = 480,
@@ -1512,12 +1644,26 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
   /// 待渲染队列（去重）：滚动时按需入队，多个块可并发渲染
   final Set<int> _pendingTiles = {};
 
+  /// 当前视口必须优先渲染的块（滚动时插队到预取块之前）
+  final Set<int> _urgentTiles = {};
+
+  /// 正在渲染的块（index -> 本次渲染标记，避免同块重复提交）
+  final Map<int, Object> _renderingMarkers = {};
+
+  /// 各块渲染取消令牌：页面销毁/失效时让排队中的 PDFium 渲染快速跳过
+  final Map<int, PdfPageRenderCancellationToken> _renderCancels = {};
+  PdfPageRenderCancellationToken? _previewCancel;
+
   /// 当前并发渲染数（上限 = widget.renderConcurrency）
   int _activeRenders = 0;
   int? _sizeLoadRequestId;
+  Timer? _prefetchTimer;
 
   /// 滚动方向预取：视口外前方多预渲染的块数（每块约一屏高）
   static const int _prefetchAhead = 3;
+
+  /// 相邻页预取范围：当前页前后 N 页提前渲染首块，避免连续滚动空白
+  static const int _prefetchPageRange = 5;
 
   /// 上次滚动位置（判断滚动方向用）
   double? _lastPageTop;
@@ -1543,13 +1689,12 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
     _lastOrientation = MediaQuery.orientationOf(context);
     // 优先使用共享缓存（滚动回看不重新渲染）；未真正加载的页面不能复用占位尺寸缓存
     final pageLoaded = widget.document.pages[widget.pageNumber - 1].isLoaded;
-    final cached = pageLoaded
-        ? (widget.sharedCache?[widget.pageNumber])
-        : null;
+    final cached = pageLoaded ? widget.sharedCache?.remove(widget.pageNumber) : null;
     if (cached != null && cached.isNotEmpty) {
       _tiles = cached;
       _renderSize = _calcRenderSize(_pagePointSize!);
       _tileHeight = _renderSize!.height / _tiles!.length;
+      _schedulePostFrameScroll();
     } else {
       _scheduleInit();
     }
@@ -1628,6 +1773,8 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
             (_pagePointSize!.height - currentSize.height).abs() > 0.01);
     final invalidateCache = scaleChanged || pageSizeChanged;
     if (pageChanged || invalidateCache) {
+      _requestId++;
+      _cancelPendingRenders();
       _disposeLocalImages();
       if (invalidateCache) {
         // 渲染倍率或页面真实尺寸变化：旧分块分辨率/比例失效，清理缓存后重新渲染
@@ -1640,7 +1787,6 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
             }
           }
         }
-        _pendingTiles.clear();
         _renderSize = null;
         _tiles = null;
       }
@@ -1648,11 +1794,12 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
       _pagePointSize = _getPagePointSize();
       final cached = invalidateCache
           ? null
-          : widget.sharedCache?[widget.pageNumber];
+          : widget.sharedCache?.remove(widget.pageNumber);
       if (cached != null && cached.isNotEmpty) {
         _tiles = cached;
         _renderSize = _calcRenderSize(_pagePointSize!);
         _tileHeight = _renderSize!.height / _tiles!.length;
+        _schedulePostFrameScroll();
       } else {
         _scheduleInit();
       }
@@ -1668,12 +1815,33 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
     _disposed = true;
     _requestId++;
     _scrollStopTimer?.cancel();
+    _scrollStopTimer = null;
+    _prefetchTimer?.cancel();
+    _prefetchTimer = null;
     widget.scrollListenable?.removeListener(_onScroll);
+    _cancelPendingRenders();
+    _storeTilesToSharedCache();
     _disposeLocalImages();
     super.dispose();
   }
 
+  void _cancelPendingRenders() {
+    final previewCancel = _previewCancel;
+    _previewCancel = null;
+    previewCancel?.cancel();
+    for (final token in _renderCancels.values) {
+      token.cancel();
+    }
+    _renderCancels.clear();
+    _pendingTiles.clear();
+    _urgentTiles.clear();
+    _renderingMarkers.clear();
+  }
+
   void _disposeLocalImages() {
+    final previewCancel = _previewCancel;
+    _previewCancel = null;
+    previewCancel?.cancel();
     _preview?.dispose();
     _preview = null;
     final tiles = _tiles;
@@ -1686,13 +1854,88 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
     }
   }
 
+  /// 页面销毁时把已渲染分块交给共享缓存，回看时直接复用；按页数和字节预算 LRU 淘汰。
+  void _storeTilesToSharedCache() {
+    final tiles = _tiles;
+    final cache = widget.sharedCache;
+    if (tiles == null || tiles.isEmpty || cache == null) return;
+    var hasImage = false;
+    for (final img in tiles) {
+      if (img != null) {
+        hasImage = true;
+        break;
+      }
+    }
+    if (!hasImage) return;
+    cache.remove(widget.pageNumber);
+    cache[widget.pageNumber] = tiles;
+    _tiles = null;
+    _trimSharedCache(cache);
+  }
+
+  static int _tilesBytes(List<ui.Image?> tiles) {
+    var bytes = 0;
+    for (final img in tiles) {
+      if (img != null) bytes += img.width * img.height * 4;
+    }
+    return bytes;
+  }
+
+  static void _trimSharedCache(Map<int, List<ui.Image?>> cache) {
+    const maxPages = 6;
+    const maxBytes = 128 * 1024 * 1024;
+    var total = 0;
+    for (final tiles in cache.values) {
+      total += _tilesBytes(tiles);
+    }
+    while (cache.length > 1 && (cache.length > maxPages || total > maxBytes)) {
+      final oldestKey = cache.keys.first;
+      final removed = cache.remove(oldestKey);
+      if (removed != null) {
+        total -= _tilesBytes(removed);
+        for (final img in removed) {
+          img?.dispose();
+        }
+      }
+    }
+  }
+
+  void _schedulePostFrameScroll() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_disposed || !mounted) return;
+      _onScroll();
+    });
+  }
+
   void _scheduleInit() {
     final requestId = ++_requestId;
     _sizeLoadRequestId = null;
+    _cancelPendingRenders();
+    _prefetchTimer?.cancel();
+    _prefetchTimer = null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_disposed || requestId != _requestId) return;
       _initRender(requestId);
     });
+  }
+
+  /// 仅对视口内或相邻预取页读取真实尺寸；避免缓存区大量页面同时触发 reloadPages 阻塞渲染。
+  void _maybeSchedulePageSizeLoad(int requestId) {
+    final page = widget.document.pages[widget.pageNumber - 1];
+    if (page.isLoaded || _sizeLoadRequestId == requestId) return;
+    _sizeLoadRequestId = requestId;
+    unawaited(
+      Future<void>.delayed(const Duration(milliseconds: 16), () {
+        if (_disposed || requestId != _requestId) return;
+        unawaited(
+          _loadRealPageSize(requestId).then((_) {
+            if (_disposed || requestId != _requestId) return;
+            // 尺寸未变化时不会走 _scheduleInit，这里补一次调度以继续渲染/预取
+            _onScroll();
+          }),
+        );
+      }),
+    );
   }
 
   ({double top, double bottom, double screenH})? _pageRect() {
@@ -1744,29 +1987,20 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
     _tiles = List<ui.Image?>.filled(tileCount, null);
     if (mounted) setState(() {});
 
-    // 单块普通页面直接渲染整页高清块，避免“预览 + 高清”重复渲染两次；
-    // 超长页面才需要低清预览先行兜底。
+    // 视口内的长页先请求高清分块（优先保障当前画面），仅中等长度页面补低清整页预览；
+    // 超长页面整页预览会拖慢首块渲染，直接依赖分块预取。
+    _onScroll();
+    final pageNow = widget.document.pages[widget.pageNumber - 1];
     final rect = _pageRect();
     final nearViewport =
         rect != null &&
         rect.bottom > -200 &&
         rect.top < rect.screenH + 200;
-    if (tileCount > 1 && nearViewport) {
-      await _renderPreview(requestId, pointSize);
-      if (_disposed || requestId != _requestId) return;
-    }
-
-    _onScroll();
-    // 缓存区内的下一页提前读取真实尺寸，避免翻到该页时先按占位比例渲染再重排。
-    final currentPage = widget.document.pages[widget.pageNumber - 1];
-    if (!currentPage.isLoaded && _sizeLoadRequestId != requestId) {
-      _sizeLoadRequestId = requestId;
-      unawaited(
-        Future<void>.delayed(const Duration(milliseconds: 16), () {
-          if (_disposed || requestId != _requestId) return;
-          unawaited(_loadRealPageSize(requestId));
-        }),
-      );
+    if (pageNow.isLoaded &&
+        tileCount > 1 &&
+        tileCount <= 4 &&
+        nearViewport) {
+      unawaited(_renderPreview(requestId, pointSize));
     }
   }
 
@@ -1777,27 +2011,40 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
           1,
           (widget.maxTileHeight * 4).round(),
         );
-    final preview = await page.render(
-      fullWidth: widget.previewWidth,
-      fullHeight: previewHeight.toDouble(),
-      backgroundColor: 0xFFFFFFFF,
-    );
-    if (_disposed || requestId != _requestId) {
-      preview?.dispose();
-      return;
-    }
-    if (preview != null) {
-      final img = await preview.createImage();
-      preview.dispose();
+    final token = page.createCancellationToken();
+    final previous = _previewCancel;
+    _previewCancel = token;
+    if (previous != null) previous.cancel();
+    try {
+      final preview = await _PdfRenderScheduler.instance.schedule(
+        urgent: false,
+        token: token,
+        task: () => page.render(
+          fullWidth: widget.previewWidth,
+          fullHeight: previewHeight.toDouble(),
+          backgroundColor: 0xFFFFFFFF,
+          cancellationToken: token,
+        ),
+      );
       if (_disposed || requestId != _requestId) {
-        img.dispose();
+        preview?.dispose();
         return;
       }
-      if (mounted) {
-        setState(() {
-          _preview = img;
-        });
+      if (preview != null) {
+        final img = await preview.createImage();
+        preview.dispose();
+        if (_disposed || requestId != _requestId) {
+          img.dispose();
+          return;
+        }
+        if (mounted) {
+          setState(() {
+            _preview = img;
+          });
+        }
       }
+    } finally {
+      if (identical(_previewCancel, token)) _previewCancel = null;
     }
   }
 
@@ -1827,6 +2074,7 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
         }
       }
       _pendingTiles.clear();
+      _urgentTiles.clear();
       _pagePointSize = newSize;
       _renderSize = null;
       _tiles = null;
@@ -1852,7 +2100,20 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
     final visBottom = bottom > screenH
         ? box.size.height - (bottom - screenH)
         : box.size.height;
-    if (visBottom <= visTop) return;
+    if (visBottom <= visTop) {
+      final current = widget.currentPageListenable?.value;
+      if (current != null) {
+        final distance = (widget.pageNumber - current).abs();
+        if (distance > 0 && distance <= _prefetchPageRange) {
+          _scheduleOffscreenPrefetch();
+        } else if (distance > _prefetchPageRange) {
+          _cancelOffscreenPrefetch();
+        }
+      }
+      return;
+    }
+    _prefetchTimer?.cancel();
+    _prefetchTimer = null;
 
     // 换算到渲染像素坐标
     final scaleY = _renderSize!.height / box.size.height;
@@ -1869,29 +2130,33 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
     final scrollingDown = _lastPageTop == null || top <= _lastPageTop!;
     _lastPageTop = top;
 
-    // 真实页面尺寸在后台加载，不阻塞首屏/翻页渲染；仅对进入视口的页面请求。
+    // 真实页面尺寸在后台加载；未加载真实尺寸前不渲染，避免按占位比例渲染后重排重复工作。
     final page = widget.document.pages[widget.pageNumber - 1];
-    if (!page.isLoaded && _sizeLoadRequestId != _requestId) {
-      _sizeLoadRequestId = _requestId;
-      final rid = _requestId;
-      unawaited(
-        Future<void>.delayed(const Duration(milliseconds: 24), () {
-          if (_disposed || rid != _requestId) return;
-          unawaited(_loadRealPageSize(rid));
-        }),
-      );
+    if (!page.isLoaded) {
+      _maybeSchedulePageSizeLoad(_requestId);
+      return;
     }
 
-    // 入队范围 = 可见块 + 滚动方向前方的预取块
-    final from = scrollingDown
-        ? startTile
-        : (startTile - _prefetchAhead).clamp(0, _tiles!.length - 1);
-    final to = scrollingDown
-        ? (endTile + _prefetchAhead).clamp(0, _tiles!.length - 1)
-        : endTile;
-
-    for (var i = from; i <= to; i++) {
-      _requestTile(i);
+    // 可见块优先渲染，滚动方向前方的预取块放入普通队列
+    for (var i = startTile; i <= endTile; i++) {
+      _requestTile(i, urgent: true);
+    }
+    if (scrollingDown) {
+      final prefetchEnd = (endTile + _prefetchAhead).clamp(
+        0,
+        _tiles!.length - 1,
+      );
+      for (var i = endTile + 1; i <= prefetchEnd; i++) {
+        _requestTile(i);
+      }
+    } else {
+      final prefetchStart = (startTile - _prefetchAhead).clamp(
+        0,
+        _tiles!.length - 1,
+      );
+      for (var i = prefetchStart; i < startTile; i++) {
+        _requestTile(i);
+      }
     }
 
     // 重置停止定时器：滚动停止 _scrollStopDelay 后渲染整页剩余块
@@ -1902,9 +2167,50 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
     );
   }
 
-  /// 滚动停止后：渲染整页尚未渲染的所有块（空闲填充，提升后续回看流畅度）
+  /// 离当前页较远且已离开预取窗口时，取消排队中的预取渲染，给可见页让路。
+  void _cancelOffscreenPrefetch() {
+    _prefetchTimer?.cancel();
+    _prefetchTimer = null;
+    if (_pendingTiles.isEmpty &&
+        _urgentTiles.isEmpty &&
+        _renderingMarkers.isEmpty &&
+        _renderCancels.isEmpty &&
+        _previewCancel == null) {
+      return;
+    }
+    _cancelPendingRenders();
+  }
+
+  /// 空闲时预渲染当前页前后 N 页的首块，避免连续滚动时出现空白等待。
+  void _scheduleOffscreenPrefetch() {
+    if (_disposed || _prefetchTimer != null) return;
+    _prefetchTimer = Timer(const Duration(milliseconds: 50), () {
+      _prefetchTimer = null;
+      if (_disposed || _tiles == null || _renderSize == null) return;
+      final rect = _pageRect();
+      if (rect == null) return;
+      if (rect.bottom > 0 && rect.top < rect.screenH) return;
+      final current = widget.currentPageListenable?.value;
+      if (current == null ||
+          widget.pageNumber == current ||
+          (widget.pageNumber - current).abs() > _prefetchPageRange) {
+        return;
+      }
+      final page = widget.document.pages[widget.pageNumber - 1];
+      if (!page.isLoaded) {
+        _maybeSchedulePageSizeLoad(_requestId);
+        return;
+      }
+      if (_tiles!.isNotEmpty && _tiles![0] != null) return;
+      if (_renderingMarkers.containsKey(0)) return;
+      _requestTile(0);
+    });
+  }
+
+  /// 滚动停止后：小页面补齐全部分块；超长页面不做全量渲染，避免抢占下一屏渲染。
   void _renderRemainingTiles() {
     if (_disposed || _tiles == null) return;
+    if (_tiles!.length > 4) return;
     final rect = _pageRect();
     if (rect == null || rect.bottom <= 0 || rect.top >= rect.screenH) return;
     for (var i = 0; i < _tiles!.length; i++) {
@@ -1912,31 +2218,54 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
     }
   }
 
-  void _requestTile(int index) {
+  void _requestTile(int index, {bool urgent = false}) {
     if (_disposed || index < 0 || index >= _tiles!.length) return;
     if (_tiles![index] != null) return; // 已渲染
-    _pendingTiles.add(index);
+    if (_renderingMarkers.containsKey(index)) {
+      // 该块已经在队列里/正在渲染，若变为可见块则提升全局调度优先级
+      if (urgent) _PdfRenderScheduler.instance.promote(_renderCancels[index]);
+      return;
+    }
+    if (urgent) {
+      _pendingTiles.remove(index);
+      _urgentTiles.add(index);
+    } else if (!_urgentTiles.contains(index)) {
+      _pendingTiles.add(index);
+    }
     _drainQueue();
   }
 
-  /// 并发渲染队列：最多同时渲染 widget.renderConcurrency 块
+  /// 并发渲染队列：可见块优先，最多同时渲染 widget.renderConcurrency 块
   Future<void> _drainQueue() async {
     if (_disposed || _activeRenders >= widget.renderConcurrency) return;
-    while (_pendingTiles.isNotEmpty) {
+    while (_urgentTiles.isNotEmpty || _pendingTiles.isNotEmpty) {
       if (_disposed) return;
-      final index = _pendingTiles.first;
-      _pendingTiles.remove(index);
+      int index;
+      final urgent = _urgentTiles.isNotEmpty;
+      if (urgent) {
+        index = _urgentTiles.first;
+        _urgentTiles.remove(index);
+      } else {
+        index = _pendingTiles.first;
+        _pendingTiles.remove(index);
+      }
       if (_tiles![index] != null) continue; // 可能已被其他路径渲染
+      if (_renderingMarkers.containsKey(index)) continue;
+      final marker = Object();
+      _renderingMarkers[index] = marker;
       _activeRenders++;
       try {
-        await _renderTile(index);
+        await _renderTile(index, urgent: urgent);
       } finally {
         _activeRenders--;
+        if (identical(_renderingMarkers[index], marker)) {
+          _renderingMarkers.remove(index);
+        }
       }
     }
   }
 
-  Future<void> _renderTile(int index) async {
+  Future<void> _renderTile(int index, {bool urgent = false}) async {
     final requestId = _requestId;
     final page = widget.document.pages[widget.pageNumber - 1];
     final renderSize = _renderSize!;
@@ -1946,30 +2275,43 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
             .round();
     if (h <= 0) return;
 
-    final tile = await page.render(
-      x: 0,
-      y: y,
-      width: renderSize.width.round(),
-      height: h,
-      fullWidth: renderSize.width,
-      fullHeight: renderSize.height,
-      backgroundColor: 0xFFFFFFFF,
-    );
-    if (_disposed || requestId != _requestId) {
-      tile?.dispose();
-      return;
-    }
-    if (tile == null) return;
-    final image = await tile.createImage();
-    tile.dispose();
-    if (_disposed || requestId != _requestId) {
-      image.dispose();
-      return;
-    }
-    if (mounted) {
-      setState(() {
-        _tiles![index] = image;
-      });
+    final token = page.createCancellationToken();
+    _renderCancels[index] = token;
+    try {
+      final tile = await _PdfRenderScheduler.instance.schedule(
+        urgent: urgent,
+        token: token,
+        task: () => page.render(
+          x: 0,
+          y: y,
+          width: renderSize.width.round(),
+          height: h,
+          fullWidth: renderSize.width,
+          fullHeight: renderSize.height,
+          backgroundColor: 0xFFFFFFFF,
+          cancellationToken: token,
+        ),
+      );
+      if (_disposed || requestId != _requestId) {
+        tile?.dispose();
+        return;
+      }
+      if (tile == null) return;
+      final image = await tile.createImage();
+      tile.dispose();
+      if (_disposed || requestId != _requestId) {
+        image.dispose();
+        return;
+      }
+      if (mounted) {
+        setState(() {
+          _tiles![index] = image;
+        });
+      }
+    } finally {
+      if (identical(_renderCancels[index], token)) {
+        _renderCancels.remove(index);
+      }
     }
   }
 
@@ -2016,7 +2358,7 @@ class _PdfTiledPageViewState extends State<PdfTiledPageView> {
                             ? RawImage(
                                 image: _tiles![i]!,
                                 fit: BoxFit.cover,
-                                filterQuality: FilterQuality.high,
+                                filterQuality: FilterQuality.low,
                                 width: double.infinity,
                                 height: double.infinity,
                               )
